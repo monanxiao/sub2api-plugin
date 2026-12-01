@@ -1,0 +1,270 @@
+/* Standalone settings workspace */
+:host {
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+  color: #1f2937;
+  background: #f8fafc;
+}
+* {
+  box-sizing: border-box;
+}
+:host { overflow: auto; }
+[hidden] {
+  display: none !important;
+}
+main.workspace {
+  padding: 20px;
+  max-width: 1160px;
+  margin: auto;
+}
+h2 {
+  font-size: 17px;
+}
+.workspace-layout {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.workspace-content,
+.workspace-sidebar,
+fieldset {
+  min-width: 0;
+}
+.workspace-sidebar,
+[role="tabpanel"] {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+.workspace-sidebar {
+  padding: 8px;
+}
+.plugin-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.plugin-tabs [role="tab"] {
+  min-height: 42px;
+  padding: 8px 10px;
+  border-color: transparent;
+  color: #475569;
+  text-align: left;
+}
+.plugin-tabs [role="tab"]:hover {
+  background: #f8fafc;
+}
+.plugin-tabs [role="tab"][aria-selected="true"] {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  color: #3730a3;
+  font-weight: 600;
+}
+.plugin-tabs [role="tab"]:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: -2px;
+}
+[role="tabpanel"] {
+  padding: 18px;
+}
+[role="tabpanel"] h2 {
+  margin-top: 0;
+}
+.hint,
+small {
+  color: #64748b;
+  line-height: 1.65;
+  font-size: 13px;
+}
+fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 14px;
+}
+.check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  margin: 12px 0;
+}
+input:not([type="checkbox"]),
+textarea {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font: inherit;
+}
+input[type="checkbox"] {
+  accent-color: #4f46e5;
+}
+button {
+  padding: 9px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #fff;
+  cursor: pointer;
+  font: inherit;
+}
+#save {
+  background: #4f46e5;
+  color: white;
+  border-color: #4f46e5;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-top: 14px;
+}
+.error {
+  color: #b91c1c;
+}
+.success {
+  color: #15803d;
+}
+.status {
+  display: grid;
+  grid-template-columns: min(130px, 42%) minmax(0, 1fr);
+  gap: 8px;
+  font-size: 14px;
+}
+.status dd {
+  margin: 0;
+}
+.status dt {
+  color: #64748b;
+}
+.table-area {
+  overflow: auto;
+  max-height: 280px;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+th,
+td {
+  text-align: left;
+  padding: 10px;
+  border-bottom: 1px solid #e2e8f0;
+  vertical-align: top;
+}
+th {
+  position: sticky;
+  top: 0;
+  background: #f8fafc;
+}
+td:last-child {
+  min-width: 220px;
+  word-break: break-word;
+}
+td:first-child {
+  white-space: nowrap;
+}
+@media (max-width: 700px) {
+  .workspace-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .plugin-tabs {
+    flex-flow: row wrap;
+  }
+  .plugin-tabs [role="tab"] {
+    flex: 1 0 auto;
+    min-height: 36px;
+    padding: 6px 8px;
+    font-size: 14px;
+    text-align: center;
+  }
+}
+@media (max-width: 650px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  main.workspace {
+    padding: 12px;
+  }
+  [role="tabpanel"] {
+    padding: 14px;
+  }
+}
+
+select {
+  padding: 9px 11px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font: inherit;
+  background: #fff;
+}
+
+#account-lines {
+  margin-top: 5px;
+  resize: vertical;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 13px;
+}
+#account-format code {
+  overflow-wrap: anywhere;
+}
+.imported-list {
+  margin-top: 12px;
+}
+.imported-list summary {
+  cursor: pointer;
+  color: #334155;
+  font-size: 14px;
+}
+.imported-list td {
+  white-space: normal;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.status dd {
+  overflow-wrap: anywhere;
+}
+
+.account-status-table {
+  min-width: 720px;
+}
+.account-status-table td {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.account-status-table th {
+  white-space: nowrap;
+}
+.account-status-table td:first-child {
+  max-width: 250px;
+}
+.account-status-table small {
+  display: block;
+}
+.account-status-available {
+  color: #15803d;
+}
+.account-status-blocked {
+  color: #b91c1c;
+}

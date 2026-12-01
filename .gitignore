@@ -1,0 +1,13 @@
+.private/
+.tools/
+**/node_modules/
+/runtimes/
+/.host-package-check-*/
+/.merged-e2e-*/
+*.s2plugin.tmp
+**/config.json
+**/worker-data/
+**/data/
+**/.managed/
+**/*state.json
+**/*state.json.*

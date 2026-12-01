@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>智商检测与自动登录</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+  <script src="iq/app.js" defer></script>
+  <script src="login/account-import.js" defer></script>
+  <script src="login/app.js" defer></script>
+</head>
+<body>
+  <nav class="modules" id="modules" role="tablist" aria-label="插件功能" aria-orientation="horizontal">
+    <button id="tab-iq" type="button" role="tab" aria-selected="true" aria-controls="module-iq" tabindex="0">智商检测</button>
+    <button id="tab-login" type="button" role="tab" aria-selected="false" aria-controls="module-login" tabindex="-1">自动登录</button>
+  </nav>
+  <p id="workspace-message" role="status" hidden></p>
+  <section id="module-iq" class="module" role="tabpanel" aria-labelledby="tab-iq">
+    <template>
+      <link rel="stylesheet" href="iq/style.css">
+<main class="page" id="page">
+    <div class="workspace" id="workspace">
+      <aside class="workspace-sidebar" aria-label="工作区导航">
+        <div class="plugin-tabs" id="plugin-tabs" role="tablist" aria-label="智商检测功能" aria-orientation="vertical">
+          <button type="button" id="tab-detect" role="tab" aria-label="检测" aria-selected="true" aria-controls="panel-detect" tabindex="0">检测</button>
+          <button type="button" id="tab-questions" role="tab" aria-label="题目与答案" aria-selected="false" aria-controls="panel-questions" tabindex="-1">题目与答案</button>
+          <button type="button" id="tab-schedule" role="tab" aria-label="定时设置" aria-selected="false" aria-controls="panel-schedule" tabindex="-1">定时设置</button>
+          <button type="button" id="tab-rules" role="tab" aria-label="判题与调度" aria-selected="false" aria-controls="panel-rules" tabindex="-1">判题与调度</button>
+          <button type="button" id="tab-records" role="tab" aria-label="检测记录" aria-selected="false" aria-controls="panel-records" tabindex="-1">检测记录</button>
+          <button type="button" id="tab-config" role="tab" aria-label="配置" aria-selected="false" aria-controls="panel-config" tabindex="-1">配置</button>
+        </div>
+      </aside>
+
+    <div class="workspace-content">
+    <div id="configuration">
+      <section class="card" id="panel-detect" role="tabpanel" aria-labelledby="tab-detect" tabindex="0">
+        <div class="section-heading">
+          <h2 id="overview-title">巡检状态</h2>
+          <div class="status-actions">
+            <button id="refresh-status" type="button" class="button">刷新状态</button>
+            <button id="run-now" type="button" class="button" aria-describedby="run-now-note" disabled>立即检测</button>
+            <button id="run-now-all" type="button" class="button primary" aria-describedby="run-now-note" disabled>立即检测全部</button>
+          </div>
+        </div>
+        <dl class="overview">
+          <div><dt>宿主目录账号数</dt><dd id="directory-count">—</dd></div>
+          <div><dt>当前可检测</dt><dd id="account-count">—</dd></div>
+          <div><dt>已跳过</dt><dd id="skipped-account-count">—</dd></div>
+          <div><dt>下次检测</dt><dd id="next-run">—</dd></div>
+          <div><dt>上次检测</dt><dd id="last-run">—</dd></div>
+          <div><dt>停调度记录</dt><dd id="quarantine-count">—</dd></div>
+          <div id="hostname-panel" hidden><dt>当前容器 hostname</dt><dd id="runtime-hostname">—</dd></div>
+        </dl>
+        <p id="runtime-message" class="hint" role="status"></p>
+        <p class="hint directory-scope">宿主插件目录仅含 active、非 shadow 的 OpenAI OAuth 账号。发题前还会检查所选模型。</p>
+        <p id="directory-message" class="hint" role="status"></p>
+        <details id="skipped-account-details" class="nested-details" hidden>
+          <summary>查看跳过原因</summary>
+          <ul id="skipped-accounts" class="skipped-accounts hint" aria-label="已跳过账号及原因" tabindex="0"></ul>
+        </details>
+        <div class="manual-controls field">
+          <label for="manual-account">立即检测的账号</label>
+          <select id="manual-account" aria-describedby="manual-account-message run-now-note" disabled>
+            <option value="">全部正常账号（含已停止调度）</option>
+          </select>
+          <p id="manual-account-message" class="hint" role="status"></p>
+        </div>
+        <p id="run-now-note" class="note">仅检测状态正常的账号，跳过限流、过载和临时异常。正常且仅停止调度的账号仍可复检，通过后按已保存规则恢复调度。</p>
+        <p id="run-now-message" class="hint" role="status"></p>
+      </section>
+      <fieldset id="settings" class="settings" hidden disabled>
+        <section class="card" id="panel-questions" role="tabpanel" aria-labelledby="tab-questions" tabindex="0" hidden>
+          <div class="section-heading">
+            <h2 id="questions-title">题目与答案</h2>
+            <button id="add-question" type="button" class="button">添加题目</button>
+          </div>
+          <p class="hint">判定时去掉回答首尾的空白。支持 1–30 道题。正则使用 Go 正则语法，整段匹配请用 <code>^</code> 和 <code>$</code>。</p>
+          <div class="field model-field">
+            <label for="model">检测模型 ID</label>
+            <input id="model" name="model" required type="text" value="gpt-5" maxlength="160" spellcheck="false" class="mono">
+            <p class="hint">每个账号先核对上游模型列表，不支持或无法确认时跳过。以该账号返回的模型 ID 为准，例如 gpt-6.2-sol；不按 Plus 等套餐名称猜测权限。</p>
+          </div>
+          <div class="questions" id="questions" role="region" aria-label="题目列表" tabindex="0"></div>
+        </section>
+        <section class="card" id="panel-schedule" role="tabpanel" aria-labelledby="tab-schedule" tabindex="0" hidden>
+          <div class="section-heading">
+            <h2 id="schedule-title">定时设置</h2>
+            <label class="check"><input id="enabled" type="checkbox"> 启用定时检测</label>
+          </div>
+          <div class="grid">
+            <div class="field">
+              <label for="schedule-mode">检测时间</label>
+              <select id="schedule-mode" name="schedule_mode">
+                <option value="interval">每隔一段时间</option>
+                <option value="daily">每天固定时间</option>
+                <option value="cron">自定义 Cron</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="timezone">时区</label>
+              <input id="timezone" name="timezone" required type="text" value="Asia/Shanghai" maxlength="100" spellcheck="false" class="mono">
+            </div>
+            <div class="field" id="interval-panel">
+              <label for="interval-minutes">间隔（分钟）</label>
+              <input id="interval-minutes" name="interval_minutes" type="number" min="1" max="10080" step="1" value="60">
+            </div>
+            <div class="field full" id="daily-panel" hidden>
+              <span id="daily-label">每天的检测时间</span>
+              <div class="daily-times" id="daily-times" role="group" aria-labelledby="daily-label"></div>
+              <button id="add-daily-time" type="button" class="button">添加时间</button>
+            </div>
+            <div class="field full" id="cron-panel" hidden>
+              <label for="schedule">Cron 表达式</label>
+              <input id="schedule" name="schedule" type="text" value="0 * * * *" maxlength="100" spellcheck="false" class="mono" aria-describedby="cron-example">
+              <p id="cron-example" class="hint">分、时、日、月、周。<code>0 * * * *</code> 每小时整点，<code>0 8 * * *</code> 每天 08:00。</p>
+            </div>
+          </div>
+          <p class="note">在宿主「插件管理」启用并绑定插件后，等待下一次计划检测。进程启动至少缓冲 60 秒。</p>
+        </section>
+        <section class="card" id="panel-rules" role="tabpanel" aria-labelledby="tab-rules" tabindex="0" hidden>
+          <div class="section-heading"><h2 id="action-title">判题与调度</h2></div>
+          <div class="grid">
+            <div class="field">
+              <label for="question-policy">一轮检测怎样算通过</label>
+              <select id="question-policy" name="question_policy">
+                <option value="all">所有题目都答对</option>
+                <option value="any">至少答对一道题</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="request-error-policy">超时或请求失败时</label>
+              <select id="request-error-policy" name="request_error_policy">
+                <option value="record">只记录请求异常</option>
+                <option value="fail_round">该题按答错处理</option>
+              </select>
+            </div>
+          </div>
+          <p class="hint rule-summary" id="rule-summary" aria-live="polite"></p>
+          <div class="section-heading action-heading">
+            <h3>调度处理</h3>
+            <label class="check"><input id="disable-on-failure" type="checkbox" checked> 自动停止和恢复调度</label>
+          </div>
+          <div class="grid" id="stop-options">
+            <div class="field">
+              <label for="failure-mode">何时停止</label>
+              <select id="failure-mode">
+                <option value="immediate">一轮失败即停止</option>
+                <option value="consecutive">连续多轮失败后停止</option>
+              </select>
+            </div>
+            <div class="field" id="failure-count-panel" hidden>
+              <label for="consecutive-failures">连续失败轮数</label>
+              <input id="consecutive-failures" name="consecutive_failures" type="number" min="2" max="20" step="1" value="2">
+            </div>
+          </div>
+          <p class="note" id="stop-note">达到停止条件时，插件关闭该账号在所有关联分组中的调度。已停止调度的账号继续参加检测，整轮通过后插件会尝试恢复调度。</p>
+          <details class="nested-details advanced">
+            <summary>高级设置</summary>
+            <div class="grid">
+              <div class="field">
+                <label for="timeout-seconds">单题超时（秒）</label>
+                <input id="timeout-seconds" name="timeout_seconds" required type="number" min="5" max="600" step="1" value="120">
+              </div>
+              <div class="field">
+                <label for="max-history">保留历史条数</label>
+                <input id="max-history" name="max_history" required type="number" min="1" max="200" step="1" value="100">
+              </div>
+              <div class="field">
+                <label for="runner-hostname">巡检容器的 hostname（可选）</label>
+                <input id="runner-hostname" name="runner_hostname" type="text" maxlength="253" spellcheck="false" class="mono">
+                <p class="hint">多副本部署请填写唯一 hostname，由该容器执行定时任务。</p>
+              </div>
+            </div>
+          </details>
+        </section>
+        <section class="card" id="panel-config" role="tabpanel" aria-labelledby="tab-config" tabindex="0" hidden>
+          <div class="section-heading"><h2>配置</h2></div>
+          <div class="grid" id="admin-settings">
+            <div class="field">
+              <label for="admin-base-url">宿主管理地址</label>
+              <input id="admin-base-url" name="admin_base_url" type="url" value="http://127.0.0.1:8080" spellcheck="false" class="mono">
+              <p class="hint">填写站点根地址。默认使用当前 Docker 容器的回环地址，其他地址需要 HTTPS。</p>
+            </div>
+            <div class="field">
+              <label for="admin-api-key">调度管理密钥</label>
+              <input id="admin-api-key" name="admin_api_key" type="password" maxlength="1024" autocomplete="new-password" spellcheck="false" aria-describedby="key-help key-state">
+              <p id="key-state" class="hint"></p>
+              <p id="key-help" class="hint">在宿主授权目标账号分组、OpenAI / OAuth 范围和 <code>accounts.status</code>、<code>accounts.read</code> 权限。</p>
+              <label class="check" id="clear-key-row" hidden><input id="clear-admin-key" type="checkbox"> 清除已保存密钥</label>
+            </div>
+          </div>
+        </section>
+      </fieldset>
+      <section class="card" id="panel-records" role="tabpanel" aria-labelledby="tab-records" tabindex="0" hidden>
+        <div class="section-heading">
+          <div class="record-switch" role="group" aria-label="记录类型">
+            <button id="show-history" type="button" class="button" aria-controls="record-history" aria-pressed="true">巡检历史</button>
+            <button id="show-quarantine" type="button" class="button" aria-controls="record-quarantine" aria-pressed="false">自动停调度</button>
+          </div>
+          <button id="clear-records" type="button" class="button subtle" aria-expanded="false" aria-controls="clear-records-confirmation" disabled>清空巡检历史</button>
+        </div>
+        <div id="clear-records-confirmation" class="record-clear-confirmation" role="group" aria-labelledby="clear-records-question" hidden>
+          <p id="clear-records-question" class="hint"></p>
+          <div class="status-actions">
+            <button id="cancel-clear-records" type="button" class="button">取消</button>
+            <button id="confirm-clear-records" type="button" class="button subtle">确认清空</button>
+          </div>
+        </div>
+        <p id="clear-records-message" class="hint" role="status"></p>
+        <div id="record-history">
+          <div class="table-area" role="region" aria-label="巡检历史表格" tabindex="0">
+            <table>
+              <thead><tr><th scope="col">账号</th><th scope="col">题目</th><th scope="col">单题判定</th><th scope="col">整轮结果</th><th scope="col">实际回答</th><th scope="col">标准答案</th><th scope="col">耗时</th><th scope="col">处理</th><th scope="col">时间</th></tr></thead>
+              <tbody id="history"><tr><td colspan="9">正在读取…</td></tr></tbody>
+            </table>
+          </div>
+          <nav class="record-pagination" aria-label="巡检历史分页">
+            <button id="history-prev" type="button" class="button" aria-controls="history" disabled>上一页</button>
+            <span id="history-page-status" class="hint" role="status">第 1 / 1 页 · 共 0 条</span>
+            <button id="history-next" type="button" class="button" aria-controls="history" disabled>下一页</button>
+          </nav>
+        </div>
+        <div id="record-quarantine" hidden>
+          <p class="hint">恢复成功在「巡检历史」查看。这里保留停调度记录及恢复失败、待核验的记录。当前调度开关以宿主账号管理页为准。</p>
+          <div class="table-area" role="region" aria-label="自动停调度记录表格" tabindex="0">
+            <table>
+              <thead><tr><th scope="col">账号</th><th scope="col">原因</th><th scope="col">时间</th></tr></thead>
+              <tbody id="quarantined"><tr><td colspan="3">正在读取…</td></tr></tbody>
+            </table>
+          </div>
+          <nav class="record-pagination" aria-label="自动停调度分页">
+            <button id="quarantine-prev" type="button" class="button" aria-controls="quarantined" disabled>上一页</button>
+            <span id="quarantine-page-status" class="hint" role="status">第 1 / 1 页 · 共 0 条</span>
+            <button id="quarantine-next" type="button" class="button" aria-controls="quarantined" disabled>下一页</button>
+          </nav>
+        </div>
+      </section>
+    </div>
+    <div class="form-actions" id="config-actions" hidden>
+      <button id="save" type="button" class="button primary" disabled>保存配置</button>
+      <button id="reload-config" type="button" class="button" hidden>重新加载</button>
+      <p id="config-message" class="hint" role="status">正在读取插件配置…</p>
+    </div>
+    </div>
+    </div>
+  </main>
+  <template id="question-template">
+    <fieldset class="question">
+      <legend class="question-legend"></legend>
+      <div class="grid question-grid">
+        <label class="field compact">题目名称<input data-field="name" type="text" maxlength="120"></label>
+        <label class="field compact">判定规则
+          <select data-field="match">
+            <option value="exact">完全一致</option>
+            <option value="contains">包含标准答案</option>
+            <option value="regex">正则匹配</option>
+          </select>
+        </label>
+        <label class="field compact">发送给模型的问题<textarea data-field="prompt" required rows="3"></textarea></label>
+        <label class="field compact">标准答案 / 正则表达式<textarea data-field="answer" required rows="3"></textarea></label>
+      </div>
+      <div class="question-actions">
+        <label class="check"><input data-field="case_sensitive" type="checkbox"> 区分大小写</label>
+        <button data-action="remove-question" type="button" class="button subtle">移除</button>
+      </div>
+    </fieldset>
+  </template>
+    </template>
+  </section>
+  <section id="module-login" class="module" role="tabpanel" aria-labelledby="tab-login" hidden>
+    <template>
+      <link rel="stylesheet" href="login/style.css">
+<main class="workspace">
+      <div class="workspace-layout">
+        <aside class="workspace-sidebar" aria-label="工作区导航">
+          <div
+            class="plugin-tabs"
+            id="plugin-tabs"
+            role="tablist"
+            aria-label="自动登录功能"
+            aria-orientation="vertical"
+          >
+            <button
+              type="button"
+              id="tab-overview"
+              role="tab"
+              aria-selected="true"
+              aria-controls="panel-overview"
+              tabindex="0"
+            >
+              运行概览
+            </button>
+            <button
+              type="button"
+              id="tab-accounts"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-accounts"
+              tabindex="-1"
+            >
+              账号库
+            </button>
+            <button
+              type="button"
+              id="tab-account-status"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-account-status"
+              tabindex="-1"
+            >
+              账号状态
+            </button>
+            <button
+              type="button"
+              id="tab-settings"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-settings"
+              tabindex="-1"
+            >
+              巡检设置
+            </button>
+            <button
+              type="button"
+              id="tab-history"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-history"
+              tabindex="-1"
+            >
+              恢复记录
+            </button>
+            <button
+              type="button"
+              id="tab-config"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-config"
+              tabindex="-1"
+            >
+              配置
+            </button>
+          </div>
+        </aside>
+        <form id="config" class="workspace-content" novalidate>
+          <fieldset id="settings" disabled>
+            <section
+              id="panel-overview"
+              role="tabpanel"
+              aria-labelledby="tab-overview"
+              tabindex="0"
+            >
+              <h2>运行概览</h2>
+              <dl class="status">
+                <dt>插件</dt>
+                <dd id="runtime">—</dd>
+                <dt>内置登录环境</dt>
+                <dd id="runtime-status">—</dd>
+                <dt>执行实例</dt>
+                <dd id="hostname">—</dd>
+                <dt>下次巡检</dt>
+                <dd id="next-run">—</dd>
+                <dt>上次巡检</dt>
+                <dd id="last-run">—</dd>
+                <dt>本次读取宿主账号</dt>
+                <dd id="checked">—</dd>
+                <dt>认证异常候选</dt>
+                <dd id="candidates">—</dd>
+              </dl>
+              <p id="last-error" class="hint"></p>
+            </section>
+            <section
+              id="panel-accounts"
+              role="tabpanel"
+              aria-labelledby="tab-accounts"
+              tabindex="0"
+              hidden
+            >
+              <h2>批量导入账号</h2>
+              <p class="hint">
+                预览账号后，到「配置」页统一保存。切换菜单不会丢失未提交内容。
+              </p>
+              <label for="account-lines">每行一个账号</label>
+              <textarea
+                id="account-lines"
+                rows="5"
+                dir="ltr"
+                spellcheck="false"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="off"
+                aria-describedby="account-format"
+              ></textarea>
+              <p id="account-format" class="hint">
+                <code
+                  >邮箱----密码----TOTP原始密钥|IP:端口:代理用户名:代理密码</code
+                ><br />
+                代理支持四段格式（自动识别）或带协议的 URL。
+              </p>
+              <div class="actions">
+                <button id="preview-import" type="button">预览导入</button>
+                <span id="import-message" class="hint" role="status"></span>
+              </div>
+              <details id="imported-list" class="imported-list">
+                <summary id="import-count">已保存 0 个账号</summary>
+                <div
+                  class="table-area"
+                  role="region"
+                  aria-label="批量导入账号列表"
+                  tabindex="0"
+                >
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">邮箱</th>
+                        <th scope="col">代理地址</th>
+                      </tr>
+                    </thead>
+                    <tbody id="import-preview"></tbody>
+                  </table>
+                </div>
+              </details>
+            </section>
+            <section
+              id="panel-account-status"
+              role="tabpanel"
+              aria-labelledby="tab-account-status"
+              tabindex="0"
+              hidden
+            >
+              <h2 id="account-status-title">平台账号</h2>
+              <p class="hint" id="platform-directory-status" role="status">
+                平台账号数未知
+              </p>
+              <div
+                class="table-area"
+                role="region"
+                aria-labelledby="account-status-title"
+                aria-describedby="platform-directory-status"
+                tabindex="0"
+              >
+                <table class="account-status-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">账号</th>
+                      <th scope="col">平台状态</th>
+                      <th scope="col">登录资料</th>
+                      <th scope="col">套餐</th>
+                      <th scope="col">套餐到期</th>
+                      <th scope="col">上游状态</th>
+                      <th scope="col">最近授权检查</th>
+                    </tr>
+                  </thead>
+                  <tbody id="account-status-rows">
+                    <tr>
+                      <td colspan="7">等待平台账号读取</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+            <section
+              id="panel-settings"
+              role="tabpanel"
+              aria-labelledby="tab-settings"
+              tabindex="0"
+              hidden
+            >
+              <h2>巡检设置</h2>
+              <p class="hint">调整巡检参数后，到「配置」页统一保存。</p>
+              <label class="check"
+                ><input id="enabled" type="checkbox" />启用自动恢复</label
+              >
+              <div class="grid">
+                <label
+                  >巡检间隔（秒）<input
+                    id="interval-seconds"
+                    type="number"
+                    min="15"
+                    max="86400"
+                /></label>
+                <label
+                  >同一账号重试冷却（分钟）<input
+                    id="cooldown-minutes"
+                    type="number"
+                    min="1"
+                    max="1440"
+                /></label>
+                <label
+                  >最多尝试次数<input
+                    id="max-attempts"
+                    type="number"
+                    min="1"
+                    max="10"
+                /></label>
+              </div>
+            </section>
+            <section
+              id="panel-history"
+              role="tabpanel"
+              aria-labelledby="tab-history"
+              tabindex="0"
+              hidden
+            >
+              <h2 id="history-title">恢复记录</h2>
+              <div
+                class="table-area"
+                role="region"
+                aria-labelledby="history-title"
+                tabindex="0"
+              >
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">时间</th>
+                      <th scope="col">账号</th>
+                      <th scope="col">结果</th>
+                      <th scope="col">尝试</th>
+                      <th scope="col">说明</th>
+                    </tr>
+                  </thead>
+                  <tbody id="history">
+                    <tr>
+                      <td colspan="5">暂无记录</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+            <section
+              id="panel-config"
+              role="tabpanel"
+              aria-labelledby="tab-config"
+              tabindex="0"
+              hidden
+            >
+              <h2>配置</h2>
+              <p class="hint">
+                配置宿主连接和登录运行参数，修改后点击「保存配置」。
+              </p>
+              <div class="grid">
+                <label
+                  >宿主管理地址<input
+                    id="admin-base-url"
+                    type="url"
+                    spellcheck="false"
+                /></label>
+                <label
+                  >宿主管理密钥<input
+                    id="admin-api-key"
+                    type="password"
+                    autocomplete="new-password" /><small
+                    id="key-state"
+                    class="hint"
+                  ></small
+                ></label>
+              </div>
+              <label class="check"
+                ><input
+                  id="clear-admin-key"
+                  type="checkbox"
+                />清除已保存的管理密钥</label
+              >
+              <p class="hint">
+                填写可管理账号、代理及访问 OAuth
+                接口的完整权限管理密钥。密钥留空时保留已保存值。
+              </p>
+              <details>
+                <summary>高级配置</summary>
+                <div class="grid">
+                  <label
+                    >接口超时（秒）<input
+                      id="timeout-seconds"
+                      type="number"
+                      min="5"
+                      max="300"
+                  /></label>
+                  <label
+                    >登录超时（秒）<input
+                      id="login-timeout-seconds"
+                      type="number"
+                      min="15"
+                      max="600"
+                  /></label>
+                  <label
+                    >执行实例 hostname（可选）<input
+                      id="runner-hostname"
+                      type="text"
+                      spellcheck="false"
+                  /></label>
+                </div>
+              </details>
+              <div class="actions">
+                <button id="test" type="button" disabled>校验已保存配置</button>
+                <button id="save" type="button" disabled>保存配置</button>
+              </div>
+              <p class="hint">
+                统一保存账号库、巡检设置和连接配置。校验仅检查已保存配置格式，不会执行账号登录。
+              </p>
+            </section>
+          </fieldset>
+          <div class="actions workspace-feedback">
+            <button id="reload" type="button" hidden>重新加载</button>
+            <span id="message" class="hint" role="status"
+              >正在读取插件配置…</span
+            >
+          </div>
+        </form>
+      </div>
+    </main>
+    </template>
+  </section>
+</body>
+</html>

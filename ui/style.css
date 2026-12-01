@@ -1,0 +1,59 @@
+:root {
+  color-scheme: light dark;
+  --canvas: #f4f7f8;
+  --ink: #172c35;
+  --muted: #4d6670;
+  --line: #cfdde0;
+  --accent: #09665e;
+  --accent-soft: #dff2ed;
+  font: 14px/1.5 Inter, 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #101b1e;
+    --ink: #e0eee9;
+    --muted: #a6c0c1;
+    --line: #375355;
+    --accent: #73d3bd;
+    --accent-soft: #203e36;
+  }
+}
+
+html, body { height: 100%; }
+body {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--canvas);
+}
+[hidden] { display: none !important; }
+.modules {
+  display: flex;
+  gap: 6px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.modules button {
+  min-height: 36px;
+  padding: 5px 14px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-weight: 620;
+  cursor: pointer;
+}
+.modules button:hover { color: var(--ink); }
+.modules button[aria-selected=true] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.modules button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.module { grid-row: 3; min-width: 0; min-height: 0; }
+#workspace-message { margin: 8px 16px 0; color: var(--muted); }
+@media (max-width: 700px) { .modules { padding-inline: 12px; } }

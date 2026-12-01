@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "local.iq-guard",
+  "name": "智商检测与自动登录",
+  "version": "0.3.2",
+  "description": "智商检测与账号自动登录授权可分别配置。",
+  "requires": {
+    "sub2api": ">=0.2.26 <0.3.0",
+    "recommended_sub2api_version": "v0.2.26",
+    "tested_sub2api_versions": [],
+    "plugin_protocol": 1,
+    "transport_api": 1,
+    "ui_bridge": 1
+  },
+  "capabilities": [{"id":"openai.oauth.outbound_transport.v1","platform":"openai","account_type":"oauth"}],
+  "runtimes": {
+    "linux-amd64": {"path":"runtimes/linux-amd64/iqguard"},
+    "linux-arm64": {"path":"runtimes/linux-arm64/iqguard"}
+  },
+  "ui": {"entrypoint":"ui/index.html"},
+  "files": {}
+}

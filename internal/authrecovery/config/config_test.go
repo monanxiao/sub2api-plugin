@@ -1,0 +1,83 @@
+package config
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestParseRejectsInvalidConfiguration(t *testing.T) {
+	for _, raw := range []string{`null`, `{} {}`, `{"enabled":true}`, `{"interval_seconds":0}`, `{"admin_base_url":"http://example.com"}`, `{"admin_base_url":"https://host.test/?token=x"}`, `{"unknown":1}`} {
+		if _, err := Parse([]byte(raw)); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+}
+func TestParseValidDefaults(t *testing.T) {
+	if _, err := Parse([]byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoginConfigurationRequiresCredentialsAndRejectsUnrelatedModes(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, wantErr string
+	}{
+		{"managed_missing_accounts", `{"enabled":true,"admin_api_key":"fixture-key"}`, "至少一个批量导入账号"},
+		{"external_missing_token", `{"enabled":true,"managed_runtime":false,"admin_api_key":"fixture-key"}`, "登录执行器令牌"},
+		{"external_with_token", `{"enabled":true,"managed_runtime":false,"login_worker_token":"fixture-worker-token-0123456789"}`, ""},
+		{"unrelated_mode", `{"recovery_mode":"refresh"}`, "配置字段或类型无效"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.raw))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected %q, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestManagedAccountsValidateWithoutExternalWorker(t *testing.T) {
+	c := Default()
+	c.Enabled = true
+	c.AdminAPIKey = "fixture-key"
+	c.LoginAccounts = []LoginAccount{{Email: "fixture@example.test", Password: "fixture-password", TOTPSecret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", Proxy: LoginProxy{Protocol: "socks5", Host: "192.0.2.7", Port: 443, Username: "fixture-user", Password: "fixture-proxy-password"}}}
+	raw, _ := json.Marshal(c)
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.LoginWorkerToken != "" || len(parsed.LoginAccounts) != 1 {
+		t.Fatal("unexpected external worker requirement")
+	}
+	c.LoginAccounts = append(c.LoginAccounts, c.LoginAccounts[0])
+	raw, _ = json.Marshal(c)
+	if _, err = Parse(raw); err == nil {
+		t.Fatal("duplicate import accepted")
+	}
+}
+
+func TestProxyAutoProtocolIsAcceptedWithoutRewritingExplicitProtocol(t *testing.T) {
+	for _, protocol := range []string{"", "auto", "http", "https", "socks5", "socks5h"} {
+		c := Default()
+		c.LoginAccounts = []LoginAccount{{Email: "fixture@example.test", Password: "fixture-password", TOTPSecret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", Proxy: LoginProxy{Protocol: protocol, Host: "192.0.2.7", Port: 443, Username: "fixture-user", Password: "fixture-secret"}}}
+		raw, _ := json.Marshal(c)
+		parsed, err := Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected := protocol
+		if expected == "" {
+			expected = "auto"
+		}
+		if parsed.LoginAccounts[0].Proxy.Protocol != expected {
+			t.Fatalf("protocol %q became %q", protocol, parsed.LoginAccounts[0].Proxy.Protocol)
+		}
+	}
+}

@@ -1,0 +1,5 @@
+# Merge into /app/data/config.yaml; this contains only the PUBLIC key.
+plugins:
+  allow_unsigned: false
+  trusted_publishers:
+    iqguard-619b7b1a4fdd: "JnUA2jso0owIjl3GCPF+6DYjRZGs0nzNeCQiPvTlYVY="
