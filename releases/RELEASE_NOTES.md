@@ -13,11 +13,26 @@
 
 ## 下载与安装
 
-本版本 `.s2plugin` 安装包已由我们完成签名，用户直接使用附件中的 `publisher-config.yaml` 公钥配置即可。签名、打包和版本发布由我们负责，用户无需生成密钥、重新签名或发布版本。安装只需公钥，签名私钥由我们保管。
+本版本安装包已完成签名。直接复制以下完整签名公钥配置到宿主实际生效的 `config.yaml`：
 
-1. 下载附件 `iq-guard-0.3.12.s2plugin`，在 sub2api「插件管理」上传。
-2. 首次安装时，将 `publisher-config.yaml` 中的发布者公钥配置合并到宿主配置。已信任原智商检测发布者的宿主沿用原公钥。
-3. 启用插件及绑定，在顶部「配置」填写共用管理地址和密钥。
+```yaml
+plugins:
+  allow_unsigned: false
+  trusted_publishers:
+    iqguard-619b7b1a4fdd: "JnUA2jso0owIjl3GCPF+6DYjRZGs0nzNeCQiPvTlYVY="
+```
+
+Docker 容器内默认路径为 `/app/data/config.yaml`；若 Compose 挂载 `./data:/app/data`，修改宿主机的 `./data/config.yaml`。已有 `plugins` 或 `trusted_publishers` 时合并上述字段，保留其他配置。
+
+保存后，在 Compose 目录执行：
+
+```bash
+docker compose restart sub2api
+```
+
+1. 下载附件 `iq-guard-0.3.12.s2plugin`。
+2. 首次安装前按上方配置公钥并重启宿主；已信任原智商检测发布者的宿主沿用原公钥。
+3. 在 sub2api「插件管理」上传安装包，启用插件及绑定，再到顶部「配置」填写共用管理地址和密钥。
 
 `CHECKSUMS.sha256` 提供安装包与公钥配置的 SHA-256 校验值。GitHub 自动生成的 Source code 压缩包用于查看源码；后台上传请选择 `.s2plugin` 附件。
 

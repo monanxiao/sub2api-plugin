@@ -2,14 +2,22 @@
 
 gpt工具包提供智商检测、掉线巡检和本地 2FA 工具。请选择已发布的安装包，宿主版本范围为 `>=0.2.26 <0.3.0`，支持 Linux amd64 和 arm64。
 
-安装包已由我们完成签名，用户直接使用版本附件提供的 `publisher-config.yaml` 公钥配置。签名、打包和发布版本由我们负责，用户无需生成密钥或自行发布。安装只需公钥，签名私钥由我们保管。[签名与版本使用说明](RELEASE.md)
-
 ## 安装已发布版本
 
-1. 从版本的附件区下载 `.s2plugin` 安装包和 `publisher-config.yaml` 公钥配置。[下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest)
-2. 首次安装时，将发布者公钥配置合并到宿主生效的配置文件，再重启 sub2api。已信任原智商检测发布者的宿主可沿用原公钥。[信任签名步骤](PLUGIN.md#信任签名)
-3. 在 sub2api「插件管理」上传 `.s2plugin`，启用「gpt工具包」及其 OpenAI OAuth 出站绑定。
-4. 从插件页面顶部进入「配置」，保存共用管理连接，再按需启用「智商检测」「掉线巡检」中的业务开关。
+首次安装时，将以下发布者公钥配置复制到 sub2api 宿主实际生效的 `config.yaml`。Docker 容器默认路径是 `/app/data/config.yaml`。
+
+```yaml
+plugins:
+  allow_unsigned: false
+  trusted_publishers:
+    iqguard-619b7b1a4fdd: "JnUA2jso0owIjl3GCPF+6DYjRZGs0nzNeCQiPvTlYVY="
+```
+
+已有 `plugins` 时，将上面的字段合并到现有配置，保留其他受信任的发布者。保存配置并重启 sub2api。已经信任该发布者的宿主可沿用现有配置。版本附件 `publisher-config.yaml` 也提供同一份公钥配置。
+
+1. 从版本附件区下载已签名的 `.s2plugin` 安装包。[下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest)
+2. 配置公钥并重启后，在 sub2api「插件管理」上传 `.s2plugin`，启用「gpt工具包」及其 OpenAI OAuth 出站绑定。
+3. 从插件页面顶部进入「配置」，保存共用管理连接，再按需启用「智商检测」「掉线巡检」中的业务开关。
 
 升级旧版智商检测时，先记录原出站绑定的灰度比例，停用旧插件及其绑定，再上传同 ID `local.iq-guard` 的安装包，保留原配置和检测记录。启用了早期独立自动登录插件时一并停用。上传后恢复原灰度比例，再启用插件及其绑定。
 

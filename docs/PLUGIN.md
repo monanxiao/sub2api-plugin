@@ -6,7 +6,16 @@
 
 ### 信任签名
 
-本项目发布的安装包已由维护者签名。首次安装时，将同一版本附件中的 `publisher-config.yaml` 合并到宿主实际生效的配置文件。已信任该发布者的宿主可沿用原公钥。Docker 容器默认使用 `/app/data/config.yaml`。[下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest)
+首次安装时，直接将以下完整签名公钥配置合并到宿主实际生效的 `config.yaml`。已配置原智商检测公钥的宿主可继续使用。
+
+```yaml
+plugins:
+  allow_unsigned: false
+  trusted_publishers:
+    iqguard-619b7b1a4fdd: "JnUA2jso0owIjl3GCPF+6DYjRZGs0nzNeCQiPvTlYVY="
+```
+
+Docker 容器默认使用 `/app/data/config.yaml`。[下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest)
 
 保留已有 `plugins` 字段及其他配置，避免重复 YAML 节点。若挂载 `./data:/app/data`，修改宿主机 `./data/config.yaml`。设置了 `CONFIG_FILE` 或 `DATA_DIR` 时以实际路径为准。然后在 Compose 目录重启服务：
 

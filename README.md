@@ -8,13 +8,32 @@ gpt工具包是 sub2api 的合并插件（ID `local.iq-guard`，版本 `0.3.12`�
 
 ## 使用已发布版本
 
-我们发布的 `.s2plugin` 安装包已经完成签名。用户直接下载已发布版本，使用同一版本附带的 `publisher-config.yaml` 公钥配置，在 sub2api 后台上传安装即可。签名、打包和版本发布由我们完成，用户无需生成密钥、自行签名或发布版本。
+我们发布的 `.s2plugin` 安装包已经完成签名。直接复制下方签名公钥配置，保存并重启宿主后，在 sub2api 后台上传安装即可。
 
 1. 下载 [iq-guard-0.3.12.s2plugin](https://github.com/monanxiao/sub2api-plugin/releases/download/v0.3.12/iq-guard-0.3.12.s2plugin)。
-2. 首次安装时，下载同一版本附件中的 `publisher-config.yaml`，按下方「公钥配置」合并到宿主配置。已配置原智商检测公钥的宿主可继续使用。
+2. 首次安装时，复制下方「签名公钥配置」到宿主配置，保存并重启 sub2api。已配置原智商检测公钥的宿主可继续使用。
 3. 在 sub2api「插件管理」上传安装包，启用插件及绑定，再到顶部「配置」填写管理地址和密钥。
 
 GitHub 的 `Source code` 压缩包供开发者使用；后台安装请选择 `.s2plugin` 附件。完整步骤见下方「使用教程」。
+
+## 签名公钥配置
+
+将下面的完整配置合并到宿主实际生效的 `config.yaml`：
+
+```yaml
+plugins:
+  allow_unsigned: false
+  trusted_publishers:
+    iqguard-619b7b1a4fdd: "JnUA2jso0owIjl3GCPF+6DYjRZGs0nzNeCQiPvTlYVY="
+```
+
+Docker 容器默认路径为 `/app/data/config.yaml`；若 Compose 挂载 `./data:/app/data`，修改宿主机的 `./data/config.yaml`。设置了 `CONFIG_FILE` 或 `DATA_DIR` 时，以实际生效的路径为准。已有 `plugins` 或 `trusted_publishers` 时，将上述字段合并进去，保留其他配置。
+
+保存后，在 Compose 目录重启宿主，再到后台上传插件：
+
+```bash
+docker compose restart sub2api
+```
 
 ## 插件功能
 
@@ -57,34 +76,13 @@ GitHub 的 `Source code` 压缩包供开发者使用；后台安装请选择 `.s
 
 智商检测与掉线巡检共用顶部「配置」中的宿主管理地址和密钥，一次保存会提交两项功能当前的业务设置。任务直接在当前宿主进程中执行，无需选择执行实例。关闭掉线巡检不会关闭智商检测；关闭定时智商检测也不会关闭掉线巡检，停用整个插件才会同时停止两项功能。
 
-## 公钥配置
-
-直接使用我们随版本提供的 `publisher-config.yaml`，将下面的发布者公钥配置合并到宿主实际生效的配置文件，用于校验安装包签名。已信任原智商检测发布者的宿主可继续使用原公钥。
-
-安装使用的是发布者公钥；用于给安装包签名的私钥由我们保管，用户无需获取或配置私钥。
-
-```yaml
-plugins:
-  allow_unsigned: false
-  trusted_publishers:
-    iqguard-619b7b1a4fdd: "JnUA2jso0owIjl3GCPF+6DYjRZGs0nzNeCQiPvTlYVY="
-```
-
-Docker 容器默认使用 `/app/data/config.yaml`；若 Compose 挂载 `./data:/app/data`，修改宿主机的 `./data/config.yaml`。设置了 `CONFIG_FILE` 或 `DATA_DIR` 时，以实际生效的路径为准。已有 `plugins` 或 `trusted_publishers` 字段时，合并配置并保留其他内容，避免重复 YAML 节点。
-
-保存后，在 Compose 目录重启宿主：
-
-```bash
-docker compose restart sub2api
-```
-
 ## 使用教程
 
 ### 1. 安装或升级
 
 从旧版智商检测升级时，先记录原绑定的灰度比例，再停用旧插件及绑定。上传同 ID 安装包后，先恢复原灰度比例再启用，保留原配置和记录；已启用早期独立自动登录插件时，也一并停用。
 
-1. 打开[版本下载页](https://github.com/monanxiao/sub2api-plugin/releases/latest)，下载 `.s2plugin` 安装包，在 sub2api「插件管理」上传。首次安装所需的 `publisher-config.yaml` 也在同一版本的附件中。
+1. 打开[版本下载页](https://github.com/monanxiao/sub2api-plugin/releases/latest)，下载 `.s2plugin` 安装包。首次安装先复制上方「签名公钥配置」到宿主配置并重启，再到 sub2api「插件管理」上传。
 2. 启用「gpt工具包」及其 OpenAI OAuth 出站绑定。宿主同时只允许一个 OpenAI OAuth 出站插件绑定。
 3. 打开插件页面，顶部提供「智商检测」「掉线巡检」「2FA工具」「配置」四个入口。
 
