@@ -5,12 +5,11 @@
   const request = panel.request;
   const hasBridge = panel.connected;
   let timer;
-  let storedKey = "";
   let storedWorkerKey = "";
   let storedWorkerURL = "";
+  let managedRuntime = true;
   let savedAccounts = [];
   let previewAccounts = [];
-  let configBusy = false;
   const { parseBatch, mergeAccounts } = globalThis.accountImport;
   const tabList = $("plugin-tabs");
   const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
@@ -21,9 +20,6 @@
     timeout_seconds: $("timeout-seconds"),
     cooldown_minutes: $("cooldown-minutes"),
     max_attempts: $("max-attempts"),
-    admin_base_url: $("admin-base-url"),
-    admin_api_key: $("admin-api-key"),
-    runner_hostname: $("runner-hostname"),
     login_timeout_seconds: $("login-timeout-seconds"),
   };
   const defaults = {
@@ -32,9 +28,6 @@
     timeout_seconds: 90,
     cooldown_minutes: 15,
     max_attempts: 3,
-    admin_base_url: "http://127.0.0.1:8080",
-    admin_api_key: "",
-    runner_hostname: "",
     login_worker_url: "http://127.0.0.1:8787",
     login_worker_token: "",
     login_timeout_seconds: 180,
@@ -88,31 +81,14 @@
     $("message").className = `hint ${kind}`;
   }
   function safe(v) {
-    let s = v == null ? "" : String(v);
-    const secrets = new Set([
-      storedKey,
-      c.admin_api_key.value.trim(),
-      storedWorkerKey,
-    ]);
+    return panel.redact(v);
+  }
+  function secrets() {
+    const values = [storedWorkerKey];
     for (const account of [...savedAccounts, ...previewAccounts]) {
-      secrets.add(account.password);
-      secrets.add(account.totp_secret);
-      secrets.add(account.proxy?.username);
-      secrets.add(account.proxy?.password);
+      values.push(account.password, account.totp_secret, account.proxy?.username, account.proxy?.password);
     }
-    const values = Array.from(secrets).filter(
-      (value) => typeof value === "string" && value,
-    );
-    for (const secret of values.sort((a, b) => b.length - a.length)) {
-      s = s.replaceAll(secret, "[已隐藏]");
-      try {
-        const encoded = encodeURIComponent(secret);
-        if (encoded !== secret) s = s.replaceAll(encoded, "[已隐藏]");
-      } catch {
-        // Redaction of the original string above still applies.
-      }
-    }
-    return s;
+    return values;
   }
   function apply(raw) {
     const x = { ...defaults, ...(raw && typeof raw === "object" ? raw : {}) };
@@ -121,10 +97,6 @@
     c.timeout_seconds.value = x.timeout_seconds;
     c.cooldown_minutes.value = x.cooldown_minutes;
     c.max_attempts.value = x.max_attempts;
-    c.admin_base_url.value = x.admin_base_url;
-    c.admin_api_key.value = "";
-    c.runner_hostname.value = x.runner_hostname || "";
-
     c.login_timeout_seconds.value = x.login_timeout_seconds;
     savedAccounts = Array.isArray(x.login_accounts) ? x.login_accounts : [];
     previewAccounts = [];
@@ -134,14 +106,11 @@
         : defaults.login_worker_url;
     storedWorkerKey =
       typeof x.login_worker_token === "string" ? x.login_worker_token : "";
-    storedKey = typeof x.admin_api_key === "string" ? x.admin_api_key : "";
-    $("key-state").textContent = storedKey
-      ? "已保存密钥，留空保留"
-      : "未保存密钥";
-    $("clear-admin-key").checked = false;
+    managedRuntime = x.managed_runtime !== false;
     $("account-lines").value = "";
     importMessage("");
     renderAccounts(savedAccounts);
+    msg("");
   }
   function importMessage(message, kind = "") {
     $("import-message").textContent = safe(message);
@@ -196,7 +165,7 @@
       $("imported-list").open = true;
       importMessage(
         previewAccounts.length
-          ? `已校验 ${previewAccounts.length} 行，点击保存配置提交。`
+          ? `已校验 ${previewAccounts.length} 行。`
           : "请先粘贴账号。",
       );
     } catch (e) {
@@ -204,21 +173,43 @@
       importMessage(e.message, "error");
     }
   }
-  function read() {
-    const key =
-      c.admin_api_key.value.trim() ||
-      ($("clear-admin-key").checked ? "" : storedKey);
-    const accounts = $("account-lines").value.trim()
-      ? parseInput()
-      : savedAccounts;
-    if (c.enabled.checked && !key)
-      throw new Error("启用自动恢复时必须填写宿主管理密钥。");
-    if (c.enabled.checked && !accounts.length)
-      throw new Error("启用自动登录时至少要导入一个账号。");
+  function revealField(tab, field, message) {
+    panel.activate();
+    selectTab($(tab));
+    if (field) {
+      field.setAttribute("aria-invalid", "true");
+      field.focus();
+    }
+    msg(message, "error");
+  }
+  function read(connection) {
+    for (const field of [...Object.values(c), $("account-lines")]) field.removeAttribute("aria-invalid");
+    let accounts;
+    try {
+      accounts = $("account-lines").value.trim() ? parseInput() : savedAccounts;
+    } catch (error) {
+      revealField("tab-accounts", $("account-lines"), error.message);
+      throw error;
+    }
+    if (c.enabled.checked && managedRuntime && !connection.admin_api_key) {
+      panel.focusKey();
+      throw new Error("启用掉线巡检时必须填写宿主管理密钥。");
+    }
+    if (c.enabled.checked && managedRuntime && !accounts.length) {
+      const message = "启用掉线巡检时至少要导入一个账号。";
+      revealField("tab-accounts", $("account-lines"), message);
+      throw new Error(message);
+    }
     const n = (k) => {
-      const v = Number(c[k].value);
-      if (!Number.isInteger(v)) throw new Error("数值配置无效。");
-      return v;
+      const field = c[k];
+      const value = field.valueAsNumber;
+      if (!Number.isInteger(value) || value < Number(field.min) || value > Number(field.max)) {
+        const name = field.labels[0]?.textContent.trim() || "数值";
+        const message = `请输入 ${field.min}–${field.max} 范围内的${name}。`;
+        revealField("tab-settings", field, message);
+        throw new Error(message);
+      }
+      return value;
     };
     return {
       enabled: c.enabled.checked,
@@ -226,73 +217,23 @@
       timeout_seconds: n("timeout_seconds"),
       cooldown_minutes: n("cooldown_minutes"),
       max_attempts: n("max_attempts"),
-      admin_base_url: c.admin_base_url.value.trim() || defaults.admin_base_url,
-      admin_api_key: key,
-      runner_hostname: c.runner_hostname.value.trim(),
-
       login_worker_url: storedWorkerURL,
       login_worker_token: storedWorkerKey,
-      managed_runtime: true,
+      managed_runtime: managedRuntime,
       login_accounts: accounts,
       login_timeout_seconds: n("login_timeout_seconds"),
     };
   }
-  async function load() {
-    try {
-      const r = await request("config.load");
-      apply(r.config);
-      $("settings").disabled = false;
-      $("save").disabled = false;
-      $("test").disabled = false;
-      msg("");
-    } catch (e) {
-      msg(e.message, "error");
-      $("reload").hidden = false;
-    }
-  }
-  async function save(e) {
-    e.preventDefault();
-    if (configBusy) return;
-    configBusy = true;
-    $("save").disabled = true;
-    $("test").disabled = true;
-    $("settings").disabled = true;
-    try {
-      const config = read();
-      const count = previewAccounts.length;
-      const response = await request("config.save", { config }, 30000);
-      const confirmed =
-        response.config && typeof response.config === "object"
-          ? response.config
-          : config;
-      apply(confirmed);
-      msg(
-        count ? `已保存配置，提交 ${count} 行账号。` : "配置已保存。",
-        "success",
-      );
-    } catch (e) {
-      msg(e.message, "error");
-    } finally {
-      configBusy = false;
-      $("save").disabled = false;
-      $("test").disabled = false;
-      $("settings").disabled = false;
-    }
-  }
-  async function test() {
-    if (configBusy) return;
-    $("test").disabled = true;
-    try {
-      const r = await request("config.test", {}, 30000);
-      msg(
-        r.result?.message || "测试完成。",
-        r.result?.success ? "success" : "error",
-      );
-    } catch (e) {
-      msg(e.message, "error");
-    } finally {
-      $("test").disabled = configBusy;
-    }
+  function revealError(message) {
+    const fields = [
+      [/巡检间隔/u, c.interval_seconds],
+      [/重试间隔/u, c.cooldown_minutes],
+      [/尝试次数/u, c.max_attempts],
+      [/登录超时/u, c.login_timeout_seconds],
+      [/接口超时/u, c.timeout_seconds],
+    ];
+    if (/账号|代理|TOTP/u.test(message)) revealField("tab-accounts", $("account-lines"), message);
+    else revealField("tab-settings", fields.find(([pattern]) => pattern.test(message))?.[1], message);
   }
   function fmt(v) {
     if (!v) return "—";
@@ -486,8 +427,8 @@
         cell.textContent = "暂无 OpenAI OAuth 平台账号";
       } else if (state.platform_loading) {
         cell.textContent = "正在读取平台账号";
-      } else if (!storedKey) {
-        cell.textContent = "先在「配置」填写管理地址和密钥";
+      } else if (!panel.hasSavedKey()) {
+        cell.textContent = "请在顶部「配置」填写管理地址和密钥";
       } else {
         cell.textContent = "等待平台账号读取";
       }
@@ -513,7 +454,6 @@
         : s.enabled
           ? "自动恢复已启用"
           : "自动恢复未启用";
-    $("hostname").textContent = safe(s.hostname) || "—";
     $("runtime-status").textContent = safe(s.runtime_status) || "—";
     $("next-run").textContent = s.enabled ? fmt(s.next_run) : "—";
     $("last-run").textContent = fmt(s.last_run);
@@ -577,7 +517,7 @@
         $("runtime").textContent =
           safe(r.result?.message) || "请在插件管理中启用插件";
         renderAccountStatuses({
-          platform_error: storedKey ? $("runtime").textContent : "",
+          platform_error: panel.hasSavedKey() ? $("runtime").textContent : "",
         });
         return;
       }
@@ -591,18 +531,6 @@
   }
 
   $("config").addEventListener("submit", (e) => e.preventDefault());
-  $("save").addEventListener("click", save);
-  $("test").addEventListener("click", test);
-  $("reload").addEventListener("click", () => {
-    $("reload").hidden = true;
-    load();
-  });
-  c.admin_api_key.addEventListener("input", () => {
-    if (c.admin_api_key.value) $("clear-admin-key").checked = false;
-  });
-  $("clear-admin-key").addEventListener("change", () => {
-    if ($("clear-admin-key").checked) c.admin_api_key.value = "";
-  });
   for (const tab of tabs) tab.addEventListener("click", () => selectTab(tab));
   tabList.addEventListener("keydown", navigateTabs);
   narrowLayout.addEventListener("change", updateNavigationLayout);
@@ -617,8 +545,15 @@
     msg("请从 sub2api 插件管理页打开此配置。", "error");
     return;
   }
-  load().then(() => {
+  panel.registerDraft({
+    read,
+    apply,
+    secrets,
+    revealError,
+    setBusy: (busy) => { $("settings").disabled = busy; },
+  });
+  document.addEventListener("DOMContentLoaded", () => {
     poll();
     timer = setInterval(poll, 5000);
-  });
+  }, { once: true });
 })();

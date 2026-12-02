@@ -38,7 +38,15 @@ func (h *fixtureHost) KVSet(_ context.Context, r *pluginv1.KVSetRequest) (*plugi
 	return &pluginv1.KVSetResponse{}, nil
 }
 func (h *fixtureHost) ListAccounts(context.Context, *pluginv1.ListAccountsRequest) (*pluginv1.ListAccountsResponse, error) {
-	return &pluginv1.ListAccountsResponse{}, nil
+	return &pluginv1.ListAccountsResponse{Accounts: []*pluginv1.AccountInfo{
+		{Id: 42, Name: "rate-limited SDK fixture", Platform: "openai", AccountType: "oauth", Status: "active", Schedulable: false,
+			MetadataJson: []byte(`{"Schedulable":true,"RateLimitResetAt":"2099-01-01T00:00:00Z"}`)},
+		{Id: 43, Name: "model-unconfirmed SDK fixture", Platform: "openai", AccountType: "oauth", Status: "active", Schedulable: true,
+			MetadataJson: []byte(`{"Schedulable":true}`)},
+	}}, nil
+}
+func (h *fixtureHost) ResolveOutboundIdentity(context.Context, *pluginv1.ResolveOutboundIdentityRequest) (*pluginv1.ResolveOutboundIdentityResponse, error) {
+	return &pluginv1.ResolveOutboundIdentityResponse{Found: false}, nil
 }
 func main() {
 	if err := run(); err != nil {
@@ -107,6 +115,9 @@ func run() error {
 	if json.Unmarshal(normalized["connection"], &connection) != nil || connection["admin_api_key"] == "" {
 		return fmt.Errorf("shared connection missing from normalized settings")
 	}
+	if _, obsolete := connection["runner_hostname"]; obsolete {
+		return fmt.Errorf("removed hostname selector survived configuration migration")
+	}
 	var loginSettings map[string]json.RawMessage
 	if err := json.Unmarshal(normalized["auto_login"], &loginSettings); err != nil {
 		return err
@@ -166,8 +177,8 @@ func run() error {
 			}
 		}
 	}
-	// Run an empty IQ directory through its existing authenticated command while
-	// automatic login remains independently enabled in the same process.
+	// Run an IQ directory containing a limited account through its existing
+	// authenticated command while automatic login is independently enabled.
 	health, err := p.Health(ctx, &pluginv1.HealthRequest{})
 	if err != nil {
 		return err
@@ -179,12 +190,60 @@ func run() error {
 	if value, _ := initial["last_job_id"].(string); value != "" {
 		return fmt.Errorf("config test unexpectedly launched IQ detection")
 	}
+	// The table must include a host account which cannot be checked. The same
+	// server-side gate must reject it even if a disabled UI button is bypassed.
+	for {
+		var directory struct {
+			Rows []struct {
+				ID       int64  `json:"id"`
+				CanCheck bool   `json:"can_check"`
+				Reason   string `json:"skip_reason"`
+				State    string `json:"state"`
+			} `json:"account_rows"`
+		}
+		if err := json.Unmarshal([]byte(health.StatusJson), &directory); err != nil {
+			return err
+		}
+		if len(directory.Rows) == 2 {
+			for _, row := range directory.Rows {
+				if row.CanCheck || row.Reason == "" {
+					return fmt.Errorf("unavailable account was not returned as a disabled row")
+				}
+				if row.ID == 43 && row.State != "model_unavailable" {
+					return fmt.Errorf("unconfirmed model must not be marked normal")
+				}
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("IQ account table was not populated: %w", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+		health, err = p.Health(ctx, &pluginv1.HealthRequest{})
+		if err != nil {
+			return err
+		}
+	}
 	var command map[string]any
 	if err := json.Unmarshal(valid.NormalizedConfigJson, &command); err != nil {
 		return err
 	}
 	command["manual_request_id"] = "merged-fixture"
 	command["manual_runtime_id"] = initial["runtime_id"]
+	command["manual_account_ids"] = []int64{42}
+	rejectedJSON, _ := json.Marshal(command)
+	rejected, err := p.ApplyConfig(ctx, &pluginv1.ApplyConfigRequest{ConfigJson: rejectedJSON})
+	if err != nil || rejected.GetApplied() {
+		return fmt.Errorf("server accepted a single check for a limited account")
+	}
+	command["manual_account_ids"] = []int64{43}
+	rejectedJSON, _ = json.Marshal(command)
+	rejected, err = p.ApplyConfig(ctx, &pluginv1.ApplyConfigRequest{ConfigJson: rejectedJSON})
+	if err != nil || rejected.GetApplied() {
+		return fmt.Errorf("server accepted a single check for an unconfirmed model")
+	}
+	command["manual_account_ids"] = []int64{}
 	commandJSON, _ := json.Marshal(command)
 	applied, err = p.ApplyConfig(ctx, &pluginv1.ApplyConfigRequest{ConfigJson: commandJSON})
 	if err != nil || !applied.GetApplied() {

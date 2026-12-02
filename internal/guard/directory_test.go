@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	"google.golang.org/grpc"
+	"iqguard/internal/config"
 )
 
 const directoryTestMetadata = "fixture-private-account-metadata"
@@ -21,6 +23,7 @@ type directoryTestStatus struct {
 	Error   string               `json:"directory_error"`
 	Ready   []AccountView        `json:"accounts"`
 	Skipped []SkippedAccountView `json:"skipped_accounts"`
+	Rows    []AccountRow         `json:"account_rows"`
 }
 
 func readDirectoryTestStatus(t *testing.T, p *Plugin) directoryTestStatus {
@@ -45,7 +48,7 @@ func assertDirectoryTestCounts(t *testing.T, got directoryTestStatus, total, rea
 	if got.Total == nil {
 		t.Fatalf("missing directory count: %+v", got)
 	}
-	if *got.Total != total || len(got.Ready) != ready || len(got.Skipped) != skipped || got.Error != "" {
+	if *got.Total != total || len(got.Ready) != ready || len(got.Skipped) != skipped || len(got.Rows) != total || got.Error != "" {
 		t.Fatalf("directory counts = %d total, %d ready, %d skipped, error %q, want %d, %d, %d without an error",
 			*got.Total, len(got.Ready), len(got.Skipped), got.Error, total, ready, skipped)
 	}
@@ -89,10 +92,55 @@ func directoryTestAccounts(recovered bool) ([]*pluginv1.AccountInfo, map[int64]s
 func TestDirectoryReportsWhySixOfFiftyAccountsAreEligible(t *testing.T) {
 	accounts, wantSkipped := directoryTestAccounts(false)
 	h := &guardTestHost{accounts: accounts}
-	p := guardTestPlugin(newGuardTestHostClient(t, h), guardTestConfig())
+	c := guardTestConfig()
+	p := guardTestPlugin(newGuardTestHostClient(t, h), c)
+	p.modelConfirmations = nil
+	var modelChecks atomic.Int32
+	p.modelCheck = func(_ context.Context, _ *pluginv1.ResolveOutboundIdentityResponse, cfg config.Config) (string, error) {
+		modelChecks.Add(1)
+		return cfg.Model, nil
+	}
+	p.probe = func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config, config.Question) (string, error) {
+		t.Error("refreshing the directory sent a detection question")
+		return "", errors.New("unexpected detection question")
+	}
 	p.refreshDirectory()
 	got := readDirectoryTestStatus(t, p)
 	assertDirectoryTestCounts(t, got, 50, 6, 44)
+	for i, row := range got.Rows {
+		account := accounts[i]
+		if row.ID != account.Id || row.Name != account.Name || row.Status != "active" || row.Platform != "openai" || row.AccountType != "oauth" {
+			t.Errorf("unexpected directory row %+v for account %d", row, account.Id)
+		}
+		want, excluded := wantSkipped[row.ID]
+		if row.CanCheck == excluded || row.Schedulable != (row.ID < 6) {
+			t.Errorf("unexpected eligibility for row %+v", row)
+		}
+		if row.CheckState != accountUnchecked || row.CheckStateLabel != "未检测" || row.LastCheckedAt != "" || row.LastResult != "" {
+			t.Errorf("fresh row unexpectedly includes a detection result: %+v", row)
+		}
+		switch want {
+		case "":
+			if row.State != accountNormal || row.StateLabel != "正常" || row.SkipReason != "" {
+				t.Errorf("fresh eligible row = %+v", row)
+			}
+		case "账号限流", "模型限流或 AICredits":
+			if row.State != accountRateLimited || row.StateLabel != "限流" {
+				t.Errorf("rate limited row = %+v", row)
+			}
+		case "账号过载":
+			if row.State != accountOverloaded || row.StateLabel != "过载" {
+				t.Errorf("overloaded row = %+v", row)
+			}
+		case "账号临时异常":
+			if row.State != accountAbnormal || row.StateLabel != "异常" {
+				t.Errorf("abnormal row = %+v", row)
+			}
+		}
+		if excluded && !strings.HasPrefix(row.SkipReason, want) {
+			t.Errorf("skip reason for row %+v, want %q", row, want)
+		}
+	}
 	var readyIDs []int64
 	for _, ready := range got.Ready {
 		readyIDs = append(readyIDs, ready.ID)
@@ -113,8 +161,17 @@ func TestDirectoryReportsWhySixOfFiftyAccountsAreEligible(t *testing.T) {
 	if len(wantSkipped) != 0 {
 		t.Errorf("missing explanations for skipped accounts: %v", wantSkipped)
 	}
-	if calls, resolved := h.observedCalls(); !slices.Equal(calls, []string{"ListAccounts"}) || len(resolved) != 0 {
-		t.Fatalf("directory status triggered unexpected HostService calls: %v, resolved %v", calls, resolved)
+	calls, resolved := h.observedCalls()
+	slices.Sort(resolved)
+	if !slices.Equal(resolved, readyIDs) || modelChecks.Load() != int32(len(readyIDs)) {
+		t.Fatalf("directory preflight resolved %v and checked %d models, want one check for each of %v", resolved, modelChecks.Load(), readyIDs)
+	}
+	wantCalls := []string{"ListAccounts"}
+	for range readyIDs {
+		wantCalls = append(wantCalls, "ResolveOutboundIdentity")
+	}
+	if !slices.Equal(calls, wantCalls) {
+		t.Fatalf("directory preflight made HostService calls %v, want %v", calls, wantCalls)
 	}
 }
 
@@ -142,7 +199,7 @@ func TestDirectoryRefreshFailureClearsPreviousCounts(t *testing.T) {
 	client.unavailable = true
 	p.refreshDirectory()
 	got := readDirectoryTestStatus(t, p)
-	if got.Total != nil || got.Ready != nil || got.Skipped != nil || got.Error == "" {
+	if got.Total != nil || got.Ready != nil || got.Skipped != nil || got.Rows != nil || got.Error == "" {
 		t.Fatalf("failed refresh presented a stale or successful snapshot: %+v", got)
 	}
 
@@ -153,7 +210,7 @@ func TestDirectoryRefreshFailureClearsPreviousCounts(t *testing.T) {
 	p.refreshDirectory()
 	got = readDirectoryTestStatus(t, p)
 	assertDirectoryTestCounts(t, got, 0, 0, 0)
-	if got.Ready == nil || got.Skipped == nil {
+	if got.Ready == nil || got.Skipped == nil || got.Rows == nil {
 		t.Fatalf("successful empty directory should return empty arrays: %+v", got)
 	}
 }
@@ -167,18 +224,18 @@ func TestDirectoryManualAndScheduledRoundsCoverAllRecoveredAccounts(t *testing.T
 	p := guardTestPlugin(newGuardTestHostClient(t, h), c)
 	p.runtimeID = "fixture-directory-runtime"
 
-	var wantResolved []int64
-	assertJob := func(id, source string, covered []*pluginv1.AccountInfo) {
+	assertJob := func(id, source string, covered []*pluginv1.AccountInfo, resolvedBefore int) {
 		t.Helper()
 		waitGuardIdle(t, p)
 		if got := manualTestHealth(t, p); got.LastJobID != id || got.LastJobSource != source || got.LastJobStatus != "done" {
 			t.Fatalf("unexpected %s detection result: %+v", source, got)
 		}
+		var wantResolved []int64
 		for _, a := range covered {
 			wantResolved = append(wantResolved, a.Id)
 		}
-		if _, resolved := h.observedCalls(); !slices.Equal(resolved, wantResolved) {
-			t.Fatalf("detection resolved %v, want %v", resolved, wantResolved)
+		if _, resolved := h.observedCalls(); len(resolved) < resolvedBefore || !slices.Equal(resolved[resolvedBefore:], wantResolved) {
+			t.Fatalf("%s detection resolved %v including %d pre-existing calls, want new calls for %v", source, resolved, resolvedBefore, wantResolved)
 		}
 		checked := 0
 		for _, row := range h.persisted(t).History {
@@ -192,6 +249,7 @@ func TestDirectoryManualAndScheduledRoundsCoverAllRecoveredAccounts(t *testing.T
 	}
 	manualAll := func(requestID string, covered []*pluginv1.AccountInfo) {
 		t.Helper()
+		_, resolved := h.observedCalls()
 		command := c
 		command.ManualRequestID = requestID
 		command.ManualRuntimeID = p.runtimeID
@@ -199,9 +257,10 @@ func TestDirectoryManualAndScheduledRoundsCoverAllRecoveredAccounts(t *testing.T
 		if err != nil || !res.GetApplied() {
 			t.Fatalf("apply full detection command: %v, %v", res, err)
 		}
-		assertJob("manual-"+requestID, "manual", covered)
+		assertJob("manual-"+requestID, "manual", covered, len(resolved))
 	}
 
+	p.refreshDirectory()
 	manualAll("fixture-directory-limited", accounts[:6])
 	assertDirectoryTestCounts(t, readDirectoryTestStatus(t, p), 50, 6, 44)
 
@@ -209,6 +268,7 @@ func TestDirectoryManualAndScheduledRoundsCoverAllRecoveredAccounts(t *testing.T
 	h.mu.Lock()
 	h.accounts = recovered
 	h.mu.Unlock()
+	p.refreshDirectory()
 	manualAll("fixture-directory-recovered", recovered)
 	assertDirectoryTestCounts(t, readDirectoryTestStatus(t, p), 50, 50, 0)
 
@@ -217,8 +277,9 @@ func TestDirectoryManualAndScheduledRoundsCoverAllRecoveredAccounts(t *testing.T
 	if due.IsZero() {
 		t.Fatal("scheduled detection did not establish its next due time")
 	}
+	_, resolved := h.observedCalls()
 	p.tick(due)
-	assertJob(due.UTC().Format(time.RFC3339), "scheduled", recovered)
+	assertJob(due.UTC().Format(time.RFC3339), "scheduled", recovered, len(resolved))
 }
 
 func TestDirectorySkipReasonsCoverUnsupportedAndUncertainAccounts(t *testing.T) {

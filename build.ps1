@@ -42,5 +42,6 @@ try {
   }
   if (-not $BuildOnly) {
     Invoke-BuildStep go @('run', '-mod=readonly', './tools/pack', '-key', $SigningKey)
+    Invoke-BuildStep node @('tools/release/prepare.cjs')
   }
 } finally { Pop-Location }

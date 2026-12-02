@@ -1,5 +1,6 @@
 /* Standalone settings workspace */
 :host {
+  --login-label-width: 128px;
   font-family:
     system-ui,
     -apple-system,
@@ -11,14 +12,15 @@
 * {
   box-sizing: border-box;
 }
-:host { overflow: auto; }
+:host { overflow: hidden; }
 [hidden] {
   display: none !important;
 }
 main.workspace {
-  padding: 20px;
-  max-width: 1160px;
-  margin: auto;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
 }
 h2 {
   font-size: 17px;
@@ -26,8 +28,9 @@ h2 {
 .workspace-layout {
   display: grid;
   grid-template-columns: 160px minmax(0, 1fr);
-  align-items: start;
-  gap: 16px;
+  height: 100%;
+  align-items: stretch;
+  gap: 0;
 }
 .workspace-content,
 .workspace-sidebar,
@@ -37,11 +40,20 @@ fieldset {
 .workspace-sidebar,
 [role="tabpanel"] {
   background: #fff;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
+  border: 0;
+  border-radius: 0;
 }
 .workspace-sidebar {
   padding: 8px;
+  border-right: 1px solid #e2e8f0;
+}
+.workspace-content {
+  margin: 0;
+  overflow: auto;
+  background: #fff;
+}
+.workspace-content > fieldset {
+  height: 100%;
 }
 .plugin-tabs {
   display: flex;
@@ -70,6 +82,7 @@ fieldset {
 }
 [role="tabpanel"] {
   padding: 18px;
+  min-height: 100%;
 }
 [role="tabpanel"] h2 {
   margin-top: 0;
@@ -87,24 +100,41 @@ fieldset {
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
 label {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
   font-size: 14px;
+}
+.grid > label,
+.account-import-field {
+  display: grid;
+  grid-template-columns: var(--login-label-width) minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 12px;
+  overflow-wrap: anywhere;
+}
+.account-import-field {
+  align-items: start;
+}
+.account-import-field > label {
+  padding-block-start: 9px;
+}
+.account-import-field > .hint {
+  grid-column: 2;
+  min-width: 0;
+  margin: 0;
 }
 .check {
   display: flex;
-  flex-direction: row;
   align-items: center;
+  gap: 7px;
   margin: 12px 0;
 }
 input:not([type="checkbox"]),
 textarea {
   width: 100%;
+  min-width: 0;
   padding: 9px 11px;
   border: 1px solid #cbd5e1;
   border-radius: 7px;
@@ -136,6 +166,9 @@ button:disabled {
   gap: 10px;
   align-items: center;
   margin-top: 14px;
+}
+.workspace-feedback:has(#message:empty) {
+  display: none;
 }
 .error {
   color: #b91c1c;
@@ -186,7 +219,11 @@ td:first-child {
 @media (max-width: 700px) {
   .workspace-layout {
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .workspace-sidebar {
+    border-right: 0;
+    border-bottom: 1px solid #e2e8f0;
   }
   .plugin-tabs {
     flex-flow: row wrap;
@@ -200,11 +237,8 @@ td:first-child {
   }
 }
 @media (max-width: 650px) {
-  .grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  main.workspace {
-    padding: 12px;
+  :host {
+    --login-label-width: 96px;
   }
   [role="tabpanel"] {
     padding: 14px;
@@ -220,13 +254,9 @@ select {
 }
 
 #account-lines {
-  margin-top: 5px;
   resize: vertical;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 13px;
-}
-#account-format code {
-  overflow-wrap: anywhere;
 }
 .imported-list {
   margin-top: 12px;

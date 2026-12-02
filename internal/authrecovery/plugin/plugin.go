@@ -171,9 +171,8 @@ func (p *Plugin) tick(now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.startDirectoryReadLocked(now)
-	h, _ := os.Hostname()
 	c := p.cfg
-	if p.closed || !p.ready || p.running || !c.Enabled || now.Before(p.next) || c.RunnerHostname != "" && c.RunnerHostname != h {
+	if p.closed || !p.ready || p.running || !c.Enabled || now.Before(p.next) {
 		return
 	}
 	p.next = now.Add(time.Duration(c.IntervalSeconds) * time.Second)

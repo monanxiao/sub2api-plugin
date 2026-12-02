@@ -46,10 +46,6 @@ func (p *Plugin) applyRecordsClear(ctx context.Context, c config.Config) *plugin
 		p.mu.Unlock()
 		return &pluginv1.ApplyConfigResponse{Message: "HostService 未就绪，请先启用插件"}
 	}
-	if p.config.RunnerHostname != "" && p.config.RunnerHostname != hostname() {
-		p.mu.Unlock()
-		return &pluginv1.ApplyConfigResponse{Message: "当前容器不是配置的检测实例"}
-	}
 	if !sameClearConfig(c, p.config) {
 		p.mu.Unlock()
 		return &pluginv1.ApplyConfigResponse{Message: "已保存配置发生变化，请刷新后重试清空记录"}

@@ -49,7 +49,6 @@ type Config struct {
 	AdminBaseURL          string     `json:"admin_base_url"`
 	AdminAPIKey           string     `json:"admin_api_key"`
 	MaxHistory            int        `json:"max_history"`
-	RunnerHostname        string     `json:"runner_hostname"`
 	Questions             []Question `json:"questions"`
 }
 
@@ -76,7 +75,12 @@ func Parse(data []byte) (Config, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil {
+	// Decode the old selector for compatibility and leave it out of Config.
+	input := struct {
+		*Config
+		LegacyRunnerHostname json.RawMessage `json:"runner_hostname"`
+	}{Config: &c}
+	if err := d.Decode(&input); err != nil {
 		return c, errors.New("配置字段或类型无效")
 	}
 	if err := d.Decode(new(any)); err != io.EOF {
@@ -201,9 +205,6 @@ func Parse(data []byte) (Config, error) {
 	}
 	if c.Enabled && c.DisableOnFailure && c.AdminAPIKey == "" {
 		return c, errors.New("开启自动停止调度时必须填写管理员访问密钥")
-	}
-	if len(c.RunnerHostname) > 253 {
-		return c, errors.New("执行实例 hostname 过长")
 	}
 	return c, nil
 }

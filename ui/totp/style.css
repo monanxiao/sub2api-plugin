@@ -1,0 +1,34 @@
+:host { display: block; height: 100%; overflow: auto; color: var(--ink); background: var(--surface); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+.totp-page { min-height: 100%; padding: 18px; }
+form { margin: 0; }
+label { min-width: 0; font-weight: 620; overflow-wrap: anywhere; }
+.secret-field { display: grid; grid-template-columns: 128px minmax(0, 420px); align-items: center; gap: 12px; }
+.secret-row { position: relative; min-width: 0; width: 100%; max-width: 420px; }
+input, button { min-height: 38px; border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; color: inherit; background: var(--surface); font: inherit; }
+input { width: 100%; min-width: 0; }
+input[aria-invalid=true] { border-color: var(--danger); }
+button { cursor: pointer; flex-shrink: 0; }
+button:disabled { cursor: default; opacity: .52; }
+#totp-secret { padding-inline-end: 46px; }
+#totp-secret::-ms-reveal { display: none; }
+#totp-reveal { position: absolute; inset-block: 3px; inset-inline-end: 4px; display: grid; place-items: center; width: 34px; min-height: 32px; padding: 6px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); }
+#totp-reveal:hover { color: var(--ink); background: var(--surface-soft); }
+#totp-reveal:focus-visible { outline-offset: -2px; }
+#totp-reveal[aria-pressed='false'] .eye-off, #totp-reveal[aria-pressed='true'] .eye-open { display: none; }
+.primary { border-color: var(--accent); color: var(--accent-ink); background: var(--accent); font-weight: 620; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 24px; }
+#totp-remaining { color: var(--muted); font-size: 13px; }
+.result { padding: 24px 12px; border: 1px solid var(--line); border-radius: 8px; text-align: center; }
+#totp-code { display: block; color: var(--accent); font: 600 clamp(30px, 7vw, 48px)/1.3 ui-monospace, Consolas, monospace; letter-spacing: .12em; user-select: all; }
+#totp-remaining { margin: 10px 0 16px; }
+#totp-message { min-height: 21px; margin: 12px 0 0; overflow-wrap: anywhere; }
+#totp-message:empty { min-height: 0; margin: 0; }
+#totp-message.error { color: var(--danger); }
+#totp-message.success { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .totp-page { padding: 14px; }
+  .secret-field { grid-template-columns: 96px minmax(0, 1fr); gap: 10px; }
+}

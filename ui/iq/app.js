@@ -17,10 +17,7 @@
     disable_on_failure: get('disable-on-failure'),
     question_policy: get('question-policy'),
     request_error_policy: get('request-error-policy'),
-    admin_base_url: get('admin-base-url'),
-    admin_api_key: get('admin-api-key'),
     max_history: get('max-history'),
-    runner_hostname: get('runner-hostname'),
   };
   const questions = get('questions');
   const tabList = get('plugin-tabs');
@@ -46,10 +43,7 @@
     disable_on_failure: true,
     question_policy: 'all',
     request_error_policy: 'record',
-    admin_base_url: 'http://127.0.0.1:8080',
-    admin_api_key: '',
     max_history: 100,
-    runner_hostname: '',
     questions: [initialQuestion],
   };
   const names = {
@@ -70,12 +64,14 @@
   let manualSubmitting = false;
   let manualJobId = '';
   let manualSubmitError = '';
-  let manualTargets = [];
+  let manualTargetId = null;
+  const eligibleAccountIds = new Set();
+  const accountPageSizes = [20, 50, 100];
+  let accountPageSize = accountPageSizes[0];
+  let accountPage = 1;
   let directoryAccounts = null;
-  let renderedTargetsKey = '';
-  let renderedSkippedKey = '';
+  let renderedDirectoryKey = '';
   let stopped = false;
-  let storedKey = '';
   let savedTimezone = defaults.timezone;
   let renderedStatusKey = '';
   const recordPageSize = 20;
@@ -86,7 +82,6 @@
 
   function selectTab(tab, focus = false) {
     const panel = get(tab.getAttribute('aria-controls'));
-    get('config-actions').hidden = !panel.closest('#settings');
     if (panel.hidden) {
       for (const item of tabs) {
         const active = item === tab;
@@ -157,17 +152,14 @@
 
   function text(value) {
     if (value == null || !['string', 'number'].includes(typeof value)) return '';
-    let result = String(value);
-    for (const secret of [storedKey, controls.admin_api_key.value.trim()]) {
-      if (secret) result = result.replaceAll(secret, '[已隐藏]');
-    }
-    return result;
+    return panel.redact(value);
   }
 
   function configMessage(message, kind = '') {
     const element = get('config-message');
     element.textContent = text(message);
     element.className = `hint ${kind}`;
+    get('config-actions').hidden = !element.textContent;
   }
 
   function runtimeMessage(message, kind = '') {
@@ -188,16 +180,20 @@
     element.className = `hint ${kind}`;
   }
 
+  function detectionBusy() {
+    return formBusy || !runtimeReady || manualSubmitting || Boolean(manualJobId) || hostRunning || clearingRecords;
+  }
+
   function updateButtons() {
-    const detecting = manualSubmitting || Boolean(manualJobId) || hostRunning;
-    const actionBusy = formBusy || detecting || clearingRecords;
-    const runNow = get('run-now');
-    runNow.disabled = actionBusy || !targetAvailable();
-    runNow.textContent = detecting ? '检测中…' : '立即检测';
-    get('run-now-all').disabled = actionBusy;
-    get('manual-account').disabled = actionBusy;
-    get('save').disabled = formBusy || clearingRecords || manualSubmitting || Boolean(manualJobId);
-    const clearDisabled = actionBusy || !runtimeReady || recordItems[activeRecordKind].length === 0;
+    const actionBusy = detectionBusy();
+    get('run-now-all').disabled = actionBusy || !targetAvailable(null);
+    for (const button of get('detect-account-rows').querySelectorAll('button[data-account-id]')) {
+      const id = Number(button.dataset.accountId);
+      button.disabled = actionBusy || !targetAvailable(id);
+      const label = manualTargetId === id ? '检测中…' : '检测';
+      if (button.textContent !== label) button.textContent = label;
+    }
+    const clearDisabled = actionBusy || recordItems[activeRecordKind].length === 0;
     get('clear-records').disabled = clearDisabled;
     get('confirm-clear-records').disabled = clearDisabled;
   }
@@ -289,95 +285,132 @@
     get('rule-summary').textContent = `每轮都会检测全部题目。${questionRule}。${errorRule}`;
   }
 
-  function savedManualTargets(config) {
-    return Array.isArray(config?.manual_account_ids) ? config.manual_account_ids : [];
+  const accountStateLabels = {
+    abnormal: '异常',
+    check_error: '检测异常',
+    degraded: '降智',
+    expired: '已到期',
+    model_unavailable: '模型未确认',
+    normal: '正常',
+    overloaded: '过载',
+    paused: '已停用',
+    rate_limited: '限流',
+    skipped: '已跳过',
+    unchecked: '未检测',
+    unknown: '状态未知',
+    unsupported: '不支持检测',
+  };
+
+  function targetAvailable(accountId) {
+    return accountId === null ? eligibleAccountIds.size > 0 : eligibleAccountIds.has(accountId);
   }
 
-  function targetAvailable() {
-    if (manualTargets.length === 0) return true;
-    return manualTargets.length === 1 && directoryAccounts?.some((account) => account.id === manualTargets[0]) === true;
+  function canDetectAccount(account) {
+    return account.state === 'normal' && account.can_check === true;
   }
 
-  function renderManualTargets() {
-    const key = JSON.stringify([manualTargets, directoryAccounts]);
-    if (key === renderedTargetsKey) return;
-    renderedTargetsKey = key;
-    const select = get('manual-account');
-    select.replaceChildren(new Option('全部正常账号（含已停止调度）', ''));
-    for (const { id, name, schedulable } of directoryAccounts || []) {
-      const status = schedulable === false ? ' · 已停止调度' : '';
-      select.add(new Option(`${text(name) || '账号'} (#${id})${status}`, String(id)));
+  function directoryRows(status) {
+    if (!status || status.directory_error) return null;
+    if (Object.hasOwn(status, 'account_rows')) {
+      return Array.isArray(status.account_rows) ? status.account_rows : null;
     }
-    const message = get('manual-account-message');
-    message.textContent = '';
-    if (manualTargets.length === 0) return;
-    if (manualTargets.length > 1) {
-      select.add(new Option('已保存多个账号（请重新选择）', 'multiple'));
-      select.value = 'multiple';
-      message.textContent = '请选择一个账号或全部账号。';
-      return;
+    if (!Array.isArray(status.accounts)) return null;
+    const skipped = Array.isArray(status.skipped_accounts) ? status.skipped_accounts : [];
+    return [
+      ...status.accounts.filter(Boolean).map((account) => ({
+        ...account,
+        state: 'unknown',
+        state_label: '',
+        can_check: false,
+        skip_reason: '宿主未返回模型确认状态',
+      })),
+      ...skipped.filter(Boolean).map((account) => ({ ...account, can_check: false, skip_reason: account.reason })),
+    ];
+  }
+
+  function accountStateCell(row, value, label, fallback) {
+    const cell = document.createElement('td');
+    const badge = document.createElement('span');
+    const state = Object.hasOwn(accountStateLabels, value) ? value : fallback;
+    badge.className = 'account-state';
+    badge.dataset.state = state;
+    badge.textContent = text(label) || accountStateLabels[state];
+    cell.append(badge);
+    row.append(cell);
+  }
+
+  function accountTableRow(account) {
+    const row = document.createElement('tr');
+    row.dataset.accountId = String(account.id);
+    const name = text(account.name) || '账号';
+    const accountLabel = name + ' (#' + account.id + ')';
+    tableCell(row, accountLabel, 'detect-account-name');
+
+    accountStateCell(row, account.state, account.state_label, 'unknown');
+    accountStateCell(row, account.check_state, account.check_state_label, 'unchecked');
+
+    tableCell(row, formatDate(account.last_checked_at), 'record-time');
+    const reason = text(account.skip_reason) || (!canDetectAccount(account) ? '当前不可检测' :
+      account.schedulable === false ? '已停调度，可复检' : '');
+    tableCell(row, reason, 'detect-row-reason');
+    const action = document.createElement('td');
+    action.className = 'detect-row-action';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button detect-account-button';
+    button.dataset.accountId = String(account.id);
+    button.disabled = true;
+    button.textContent = '检测';
+    button.setAttribute('aria-label', '检测 ' + accountLabel);
+    if (reason) button.title = reason;
+    action.append(button);
+    row.append(action);
+    return row;
+  }
+
+  function renderAccountPage(requestedPage = accountPage) {
+    const accounts = directoryAccounts || [];
+    const pageCount = Math.max(1, Math.ceil(accounts.length / accountPageSize));
+    const page = Math.min(pageCount, Math.max(1, requestedPage));
+    const pageChanged = page !== accountPage;
+    accountPage = page;
+
+    const pageAccounts = accounts.slice((page - 1) * accountPageSize, page * accountPageSize);
+    const key = JSON.stringify([savedTimezone, page, directoryAccounts === null, pageAccounts]);
+    if (key !== renderedDirectoryKey) {
+      renderedDirectoryKey = key;
+      const emptyMessage = directoryAccounts ? '宿主目录暂无账号。' : '暂未取得宿主目录账号。';
+      showTable('detect-account-rows', 6, pageAccounts.map(accountTableRow), emptyMessage);
     }
-    const id = manualTargets[0];
-    const available = targetAvailable();
-    if (!available) select.add(new Option(`账号 #${id}（当前不可检测）`, String(id)));
-    select.value = String(id);
-    if (!directoryAccounts) message.textContent = '等待宿主读取账号列表，已保留所选账号。';
-    else if (!available) message.textContent = '所选账号不在当前可检测列表中。请重新选择。';
+
+    get('account-prev').disabled = page === 1;
+    get('account-next').disabled = page === pageCount;
+    get('account-page-size').disabled = accounts.length === 0;
+    const pageStatus = `第 ${page} / ${pageCount} 页 · 共 ${accounts.length} 条`;
+    const statusElement = get('account-page-status');
+    if (statusElement.textContent !== pageStatus) statusElement.textContent = pageStatus;
+    if (pageChanged) get('detect-table-area').scrollTop = 0;
+    updateButtons();
   }
 
   function updateDirectory(status, fallback = '') {
-    const directoryAvailable = !status?.directory_error && Array.isArray(status?.accounts);
-    directoryAccounts = directoryAvailable
-      ? status.accounts.filter((account) => Number.isSafeInteger(account?.id) && account.id > 0)
-        .map(({ id, name, schedulable }) => ({ id, name: text(name), schedulable }))
-      : null;
-    const total = directoryAvailable && Number.isSafeInteger(status.directory_total) && status.directory_total >= 0
-      ? status.directory_total
-      : null;
-    const skipped = directoryAvailable && Array.isArray(status.skipped_accounts)
-      ? status.skipped_accounts.filter((account) => account && typeof account === 'object')
-      : null;
-    get('directory-count').textContent = String(total ?? '—');
-    get('account-count').textContent = String(directoryAccounts?.length ?? '—');
-    get('skipped-account-count').textContent = String(skipped?.length ?? '—');
-    const message = status?.directory_error || fallback || (directoryAccounts?.length === 0 ? '当前没有可检测账号。' : '');
-    get('directory-message').textContent = text(message);
-    renderSkippedAccounts(skipped ?? []);
-    renderManualTargets();
-  }
-
-  function renderSkippedAccounts(accounts) {
-    const entries = accounts.map(({ id, name, reason }) => {
-      const label = text(name) || '账号';
-      const accountId = Number.isSafeInteger(id) && id > 0 ? ` (#${id})` : '';
-      return `${label}${accountId} · ${text(reason) || '原因未返回'}`;
-    });
-    const key = JSON.stringify(entries);
-    if (key === renderedSkippedKey) return;
-    renderedSkippedKey = key;
-    const details = get('skipped-account-details');
-    details.hidden = entries.length === 0;
-    if (details.hidden) details.open = false;
-    const items = document.createDocumentFragment();
-    for (const entry of entries) {
-      const item = document.createElement('li');
-      item.textContent = entry;
-      items.append(item);
+    const rows = directoryRows(status);
+    directoryAccounts = rows?.filter((account) => Number.isSafeInteger(account?.id) && account.id > 0) ?? null;
+    eligibleAccountIds.clear();
+    for (const account of directoryAccounts || []) {
+      if (canDetectAccount(account)) eligibleAccountIds.add(account.id);
     }
-    get('skipped-accounts').replaceChildren(items);
+    get('directory-message').textContent = text(status?.directory_error || fallback);
+    renderAccountPage();
   }
 
   function applyForm(raw) {
     const previous = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const config = { ...defaults, ...previous };
     if (!Object.hasOwn(previous, 'schedule_mode') && Object.hasOwn(previous, 'schedule')) config.schedule_mode = 'cron';
-    storedKey = typeof config.admin_api_key === 'string' ? config.admin_api_key : '';
     savedTimezone = config.timezone || defaults.timezone;
-    manualTargets = savedManualTargets(config);
-    renderManualTargets();
     for (const [key, element] of Object.entries(controls)) {
-      if (key === 'admin_api_key') element.value = '';
-      else if (element.type === 'checkbox') element.checked = config[key] === true;
+      if (element.type === 'checkbox') element.checked = config[key] === true;
       else if (Array.isArray(config[key])) element.value = config[key].join(', ');
       else element.value = config[key] ?? '';
     }
@@ -386,36 +419,18 @@
     get('daily-times').replaceChildren();
     for (const time of config.daily_times || []) addDailyTime(time);
     if (!get('daily-times').firstChild) addDailyTime('08:00');
-    get('clear-admin-key').checked = false;
-    get('clear-key-row').hidden = !storedKey;
-    get('key-state').textContent = storedKey ? '已保存密钥。留空保留，填写新值可替换。' : '';
     questions.replaceChildren();
     for (const question of config.questions || []) addQuestion(question);
     if (!questions.firstChild) addQuestion();
     updateScheduleControls();
     updateActionControls();
-  }
-
-  async function loadConfig() {
-    get('reload-config').hidden = true;
-    setFormBusy(true);
-    configMessage('正在读取插件配置…');
-    try {
-      const result = await request('config.load');
-      if (stopped) return;
-      applyForm(result.config);
-      setFormBusy(false);
-      configMessage('');
-    } catch (error) {
-      if (stopped) return;
-      configMessage(error.message, 'error');
-      get('reload-config').hidden = false;
-    }
+    configMessage('');
   }
 
   function revealInvalidField(element) {
-    const panel = element.closest('[role="tabpanel"]');
-    if (panel) selectTab(get(panel.getAttribute('aria-labelledby')));
+    panel.activate();
+    const tabpanel = element.closest('[role="tabpanel"]');
+    if (tabpanel) selectTab(get(tabpanel.getAttribute('aria-labelledby')));
     for (let detail = element.closest('details'); detail; detail = detail.parentElement.closest('details')) {
       detail.open = true;
     }
@@ -436,8 +451,6 @@
       if (row) return row.querySelector(message.includes('正则') ? '[data-field="answer"]' : '[data-field="prompt"]');
     }
     const rules = [
-      [/管理员访问密钥|管理密钥/u, controls.admin_api_key],
-      [/管理 API/u, controls.admin_base_url],
       [/时区无效/u, controls.timezone],
       [/Cron/u, controls.schedule],
       [/检测间隔/u, controls.interval_minutes],
@@ -449,7 +462,6 @@
       [/连续失败次数/u, controls.consecutive_failures],
       [/历史条数/u, controls.max_history],
       [/单题超时|超时必须/u, controls.timeout_seconds],
-      [/hostname 过长/u, controls.runner_hostname],
     ];
     return rules.find(([pattern]) => pattern.test(message))?.[1];
   }
@@ -495,7 +507,8 @@
     });
   }
 
-  function readForm() {
+  function readForm(connection) {
+    if (clearingRecords || manualSubmitting || manualJobId) throw new Error('请等待当前检测或清理完成后再保存。');
     get('configuration').querySelectorAll('[aria-invalid]').forEach((element) => element.removeAttribute('aria-invalid'));
     const timezone = controls.timezone.value.trim();
     const model = controls.model.value.trim();
@@ -507,9 +520,9 @@
       invalid(controls.schedule, '请输入五字段 Cron 表达式（分、时、日、月、周）。');
     }
 
-    const adminKey = controls.admin_api_key.value.trim() || (get('clear-admin-key').checked ? '' : storedKey);
-    if (controls.enabled.checked && controls.disable_on_failure.checked && !adminKey) {
-      invalid(controls.admin_api_key, '开启自动停止和恢复调度时，请填写受限管理员访问密钥。');
+    if (controls.enabled.checked && controls.disable_on_failure.checked && !connection.admin_api_key) {
+      panel.focusKey();
+      throw new Error('开启自动停止和恢复调度时，请填写宿主管理密钥。');
     }
 
     return {
@@ -522,52 +535,32 @@
       model,
       scope: 'all',
       account_ids: [],
-      manual_account_ids: [...manualTargets],
-      manual_request_id: '',
-      manual_runtime_id: '',
+      manual_account_ids: [],
       question_policy: controls.question_policy.value,
       request_error_policy: controls.request_error_policy.value,
       disable_on_failure: controls.disable_on_failure.checked,
       consecutive_failures: controls.disable_on_failure.checked && get('failure-mode').value === 'consecutive'
         ? readNumber('consecutive_failures') : 1,
       timeout_seconds: readNumber('timeout_seconds'),
-      admin_base_url: controls.admin_base_url.value.trim() || defaults.admin_base_url,
-      admin_api_key: adminKey,
       max_history: readNumber('max_history'),
-      runner_hostname: controls.runner_hostname.value.trim(),
       questions: readQuestions(),
     };
   }
 
-  async function saveConfig() {
-    if (stopped || formBusy || clearingRecords || manualSubmitting || manualJobId) return;
-    let config;
+  function readDraft(connection) {
     try {
-      config = readForm();
+      return readForm(connection);
     } catch (error) {
       configMessage(error.message, 'error');
-      return;
+      throw error;
     }
-    setFormBusy(true);
-    configMessage('正在保存配置…');
-    let invalidField;
-    try {
-      const result = await request('config.save', { config }, 31000);
-      if (stopped) return;
-      applyForm(result.config);
-      configMessage('配置已保存。', 'success');
-      void refreshStatus();
-    } catch (error) {
-      if (!stopped) {
-        configMessage(error.message, 'error');
-        invalidField = fieldForConfigError(error.message);
-      }
-    } finally {
-      if (!stopped) {
-        setFormBusy(false);
-        if (invalidField) revealInvalidField(invalidField);
-      }
-    }
+  }
+
+  function revealConfigError(message) {
+    const field = fieldForConfigError(message);
+    if (field) revealInvalidField(field);
+    else panel.activate();
+    configMessage(message, 'error');
   }
 
   function formatDate(value) {
@@ -707,9 +700,7 @@
   function renderStatus(result, status) {
     if (!status) {
       runtimeMessage(result.message || '请在插件管理页启用插件并配置绑定。');
-      get('hostname-panel').hidden = true;
-      get('next-run').textContent = '—';
-      updateDirectory(null, '启用宿主插件后会自动读取状态正常的账号。');
+      updateDirectory(null, '启用插件后会自动读取宿主账号目录。');
       if (!renderedStatusKey) {
         renderRecordPage('history', '暂无可显示的巡检历史');
         renderRecordPage('quarantine', '暂无可显示的停调度记录');
@@ -717,22 +708,14 @@
       return;
     }
     runtimeMessage(status.last_error || '', status.last_error ? 'error' : '');
-    get('hostname-panel').hidden = !status.hostname;
-    get('runtime-hostname').textContent = text(status.hostname) || '—';
 
     updateDirectory(status);
 
     const renderKey = `${savedTimezone}\n${result.status_json}`;
     if (renderKey === renderedStatusKey) return;
     renderedStatusKey = renderKey;
-    get('next-run').textContent = formatDate(status.next_run);
-    const lastRun = formatDate(status.last_run);
-    const source = status.running ? status.run_source : status.last_job_source;
-    const sourceLabel = source === 'manual' ? '立即检测' : source === 'scheduled' ? '定时检测' : '';
-    get('last-run').textContent = sourceLabel && lastRun !== '—' ? `${lastRun} (${sourceLabel})` : lastRun;
     const history = Array.isArray(status.history) ? status.history : [];
     const quarantined = Array.isArray(status.quarantined) ? status.quarantined : [];
-    get('quarantine-count').textContent = String(quarantined.length);
     recordItems.history = newestRecordsFirst(history);
     recordItems.quarantine = newestRecordsFirst(quarantined);
     renderRecordPage('history');
@@ -754,11 +737,11 @@
       const jobStatus = job?.status || (status?.last_job_id === manualJobId ? status.last_job_status : '');
       if (ready && jobStatus === 'done') {
         manualJobId = '';
-        manualMessage('立即检测已完成，结果见巡检历史。', 'success');
+        manualMessage('');
       } else if (ready && ['error', 'interrupted'].includes(jobStatus)) {
         const reason = job?.error || (status.last_job_id === manualJobId ? status.last_error : '');
         manualJobId = '';
-        manualMessage(reason ? `立即检测未完成。${reason}` : '立即检测未完成，请查看巡检状态。', 'error');
+        manualMessage(reason ? `立即检测未完成。${reason}` : '立即检测未完成，请查看检测记录。', 'error');
       } else if (hostRunning && status.current_job_id === manualJobId) {
         manualMessage('立即检测正在运行，巡检历史会随检测结果更新。');
       } else if (ready && jobStatus === 'queued') {
@@ -769,6 +752,7 @@
         manualMessage(`未确认任务仍在运行。请在插件管理页确认插件已启用，刷新状态后再重试。${reason}`, 'error');
       }
     }
+    if (!manualSubmitting && !manualJobId) manualTargetId = null;
     updateButtons();
   }
 
@@ -809,24 +793,14 @@
     return statusRequest;
   }
 
-  function assertManualReady(snapshot, allAccounts) {
+  function assertManualReady(snapshot, accountId) {
     if (!healthyRuntime(snapshot)) {
       throw new Error('请先在插件管理页启用插件并配置绑定，等待插件可用后再执行立即检测。');
     }
     if (snapshot.status.running) throw new Error('已有检测在运行，完成后可再次执行。');
-    if (!allAccounts && !targetAvailable()) throw new Error('所选账号当前不可检测，请重新选择。');
-  }
-
-  async function loadSavedCommandConfig() {
-    const { config } = await request('config.load');
-    if (!config || typeof config !== 'object' || Array.isArray(config)) {
-      throw new Error('宿主未返回已保存的配置。');
+    if (!targetAvailable(accountId)) {
+      throw new Error(accountId === null ? '宿主目录当前没有可检测账号。' : '所选账号当前不可检测。');
     }
-    const saved = { ...config, manual_request_id: '', manual_runtime_id: '' };
-    delete saved.clear_records_request_id;
-    delete saved.clear_records_runtime_id;
-    delete saved.clear_records_kind;
-    return saved;
   }
 
   function newCommandId() {
@@ -834,10 +808,10 @@
       (byte) => byte.toString(16).padStart(2, '0')).join('');
   }
 
-  async function runNow(allAccounts = false) {
-    const button = get(allAccounts ? 'run-now-all' : 'run-now');
-    if (stopped || button.disabled) return;
-    const targets = allAccounts ? [] : [...manualTargets];
+  async function runNow(accountId = null) {
+    if (stopped || detectionBusy() || !targetAvailable(accountId)) return;
+    const targets = accountId === null ? [] : [accountId];
+    manualTargetId = accountId;
     manualSubmitting = true;
     manualSubmitError = '';
     updateButtons();
@@ -845,13 +819,12 @@
     try {
       const snapshot = await refreshStatus();
       if (stopped) return;
-      assertManualReady(snapshot, allAccounts);
-      const config = await loadSavedCommandConfig();
+      assertManualReady(snapshot, accountId);
       await statusRequest;
       if (stopped) return;
       const current = await refreshStatus();
       if (stopped) return;
-      assertManualReady(current, allAccounts);
+      assertManualReady(current, accountId);
       const runtimeId = current.status.runtime_id;
       if (typeof runtimeId !== 'string' || !runtimeId) {
         throw new Error('当前插件未返回运行实例编号。请确认已安装支持立即检测的版本。');
@@ -859,12 +832,11 @@
       const requestId = newCommandId();
       manualJobId = `manual-${requestId}`;
       manualMessage('正在提交立即检测。如宿主提示验证，请完成验证。');
-      await request('config.save', { config: {
-        ...config,
+      await request('iq.command', {
         manual_account_ids: targets,
         manual_request_id: requestId,
         manual_runtime_id: runtimeId,
-      } }, 31000);
+      }, 31000);
       if (!stopped) manualMessage('检测请求已提交，正在核对任务状态…');
     } catch (error) {
       if (!stopped && manualJobId) {
@@ -877,6 +849,7 @@
       // A status request sent before the save settled may describe an earlier task.
       if (manualJobId) await statusRequest;
       manualSubmitting = false;
+      if (!manualJobId) manualTargetId = null;
       if (!stopped) {
         updateButtons();
         if (manualJobId) await refreshStatus();
@@ -894,7 +867,6 @@
     updateButtons();
     recordMessage(`正在提交清空${label}请求。如宿主提示验证，请完成验证。`);
     try {
-      const config = await loadSavedCommandConfig();
       await statusRequest;
       if (stopped) return;
       const current = await refreshStatus();
@@ -906,12 +878,11 @@
       const requestId = newCommandId();
       let submitError = '';
       try {
-        await request('config.save', { config: {
-          ...config,
+        await request('iq.command', {
           clear_records_request_id: requestId,
           clear_records_runtime_id: current.status.runtime_id,
           clear_records_kind: kind,
-        } }, 31000);
+        }, 31000);
       } catch (error) {
         submitError = error.message;
       }
@@ -941,8 +912,6 @@
     clearTimeout(pollTimer);
 
     mobileLayout.removeEventListener('change', updateNavigationLayout);
-    storedKey = '';
-    controls.admin_api_key.value = '';
   }
 
   for (const tab of tabs) tab.addEventListener('click', () => selectTab(tab));
@@ -965,11 +934,21 @@
   }
 
   window.addEventListener('pagehide', cleanup, { once: true });
-  get('save').addEventListener('click', saveConfig);
-  get('reload-config').addEventListener('click', loadConfig);
   get('refresh-status').addEventListener('click', refreshStatus);
-  get('run-now').addEventListener('click', () => void runNow());
-  get('run-now-all').addEventListener('click', () => void runNow(true));
+  get('run-now-all').addEventListener('click', () => void runNow());
+  get('account-prev').addEventListener('click', () => renderAccountPage(accountPage - 1));
+  get('account-next').addEventListener('click', () => renderAccountPage(accountPage + 1));
+  get('account-page-size').addEventListener('change', (event) => {
+    const size = Number(event.target.value);
+    if (!accountPageSizes.includes(size) || size === accountPageSize) return;
+    accountPageSize = size;
+    renderAccountPage(1);
+    get('detect-table-area').scrollTop = 0;
+  });
+  get('detect-account-rows').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-account-id]');
+    if (button && !button.disabled) void runNow(Number(button.dataset.accountId));
+  });
   get('clear-records').addEventListener('click', () => {
     showClearRecordsConfirmation(get('clear-records-confirmation').hidden);
   });
@@ -978,27 +957,17 @@
   get('clear-records-confirmation').addEventListener('keydown', (event) => {
     if (event.key === 'Escape') showClearRecordsConfirmation(false, true);
   });
-  get('manual-account').addEventListener('change', (event) => {
-    const value = event.target.value;
-    const id = Number(value);
-    if (!value) manualTargets = [];
-    else if (directoryAccounts?.some((account) => account.id === id)) manualTargets = [id];
-    renderManualTargets();
-    manualMessage('');
-    updateButtons();
-  });
   get('add-question').addEventListener('click', () => addQuestion({}, true));
   controls.schedule_mode.addEventListener('change', updateScheduleControls);
   get('add-daily-time').addEventListener('click', () => addDailyTime('', true));
   for (const input of [controls.question_policy, controls.request_error_policy, controls.disable_on_failure, get('failure-mode')]) {
     input.addEventListener('change', updateActionControls);
   }
-  get('clear-admin-key').addEventListener('change', (event) => {
-    if (event.target.checked) controls.admin_api_key.value = '';
+  panel.registerDraft({
+    read: readDraft,
+    apply: applyForm,
+    setBusy: setFormBusy,
+    revealError: revealConfigError,
   });
-  controls.admin_api_key.addEventListener('input', () => {
-    if (controls.admin_api_key.value) get('clear-admin-key').checked = false;
-  });
-  void loadConfig();
   void refreshStatus();
 })();

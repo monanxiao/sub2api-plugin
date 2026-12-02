@@ -121,7 +121,30 @@ func newGuardTestHostClient(t *testing.T, h *guardTestHost) pluginv1.HostService
 		t.Fatalf("connect test HostService: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return pluginv1.NewHostServiceClient(conn)
+	return &guardTestHostClient{HostServiceClient: pluginv1.NewHostServiceClient(conn), fixture: h}
+}
+
+type guardTestHostClient struct {
+	pluginv1.HostServiceClient
+	fixture *guardTestHost
+}
+
+func seedGuardTestModelConfirmations(p *Plugin) {
+	client, ok := p.host.(*guardTestHostClient)
+	if !ok {
+		return
+	}
+	client.fixture.mu.Lock()
+	accounts := append([]*pluginv1.AccountInfo(nil), client.fixture.accounts...)
+	client.fixture.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	p.cacheDirectoryLocked(&pluginv1.ListAccountsResponse{Accounts: accounts}, now)
+	p.modelConfirmations = make(map[int64]modelConfirmation, len(p.directorySignatures))
+	for id, signature := range p.directorySignatures {
+		p.modelConfirmations[id] = modelConfirmation{signature: signature, model: p.config.Model, started: now, until: now.Add(modelConfirmationLifetime), ready: true}
+	}
 }
 
 func guardTestAccount(id int64) *pluginv1.AccountInfo {
@@ -198,13 +221,18 @@ func guardTestConfig() config.Config {
 }
 
 func guardTestPlugin(h pluginv1.HostServiceClient, c config.Config) *Plugin {
-	return &Plugin{
+	p := &Plugin{
 		host: h, loaded: true, config: c, started: guardTestStart,
+		modelCheck: func(_ context.Context, _ *pluginv1.ResolveOutboundIdentityResponse, cfg config.Config) (string, error) {
+			return cfg.Model, nil
+		},
 		state: State{Failures: map[int64]int{}, History: []Record{}, Quarantined: []Quarantine{}},
 		probe: func(_ context.Context, _ *pluginv1.ResolveOutboundIdentityResponse, _ config.Config, q config.Question) (string, error) {
 			return q.Answer, nil
 		},
 	}
+	seedGuardTestModelConfirmations(p)
+	return p
 }
 
 func mustGuardJSON(t *testing.T, v any) []byte {
@@ -218,6 +246,7 @@ func mustGuardJSON(t *testing.T, v any) []byte {
 
 func runGuardWindow(t *testing.T, p *Plugin, c config.Config, window string) {
 	t.Helper()
+	seedGuardTestModelConfirmations(p)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := p.run(ctx, c, window); err != nil {

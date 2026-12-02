@@ -22,7 +22,6 @@ type Config struct {
 	MaxAttempts         int            `json:"max_attempts"`
 	AdminBaseURL        string         `json:"admin_base_url"`
 	AdminAPIKey         string         `json:"admin_api_key"`
-	RunnerHostname      string         `json:"runner_hostname"`
 	LoginWorkerURL      string         `json:"login_worker_url"`
 	LoginWorkerToken    string         `json:"login_worker_token"`
 	LoginTimeoutSeconds int            `json:"login_timeout_seconds"`
@@ -57,7 +56,12 @@ func Parse(raw []byte) (Config, error) {
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&c) != nil {
+	// Decode the old selector for compatibility and leave it out of Config.
+	input := struct {
+		*Config
+		LegacyRunnerHostname json.RawMessage `json:"runner_hostname"`
+	}{Config: &c}
+	if d.Decode(&input) != nil {
 		return c, errors.New("配置字段或类型无效")
 	}
 	if d.Decode(new(any)) != io.EOF {
@@ -87,12 +91,8 @@ func Parse(raw []byte) (Config, error) {
 	}
 	c.AdminBaseURL = strings.TrimRight(c.AdminBaseURL, "/")
 	c.AdminAPIKey = strings.TrimSpace(c.AdminAPIKey)
-	c.RunnerHostname = strings.TrimSpace(c.RunnerHostname)
 	if strings.ContainsAny(c.AdminAPIKey, "\r\n") || len(c.AdminAPIKey) > 1024 {
 		return c, errors.New("管理密钥格式无效")
-	}
-	if len(c.RunnerHostname) > 253 {
-		return c, errors.New("执行实例 hostname 过长")
 	}
 	if c.LoginTimeoutSeconds < 15 || c.LoginTimeoutSeconds > 600 {
 		return c, errors.New("自动登录超时应为 15–600 秒")

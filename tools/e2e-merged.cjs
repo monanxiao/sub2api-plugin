@@ -78,12 +78,12 @@ function run(driver, binary, config, status, env, extraArgs = []) {
   const binary=path.join(root,"runtimes/windows-amd64/iqguard.exe");
   const driver=process.env.MERGED_E2E_DRIVER || path.join(root,"runtimes/windows-amd64/e2e-host.exe");
   const config=path.join(dir,"config.json");
-  fs.writeFileSync(config,JSON.stringify({connection:{admin_base_url:origin,admin_api_key:"fixture-key",runner_hostname:""},enabled:false,disable_on_failure:false,auto_login:{enabled:true,managed_runtime:true,interval_seconds:15,login_accounts:[{email:"new@example.test",password:"fixture-password",totp_secret:seed,proxy:{protocol:"http",host:"127.0.0.1",port:proxy.port,username:"fixture-proxy-user",password:"fixture-proxy-password"}}]}}));
+  fs.writeFileSync(config,JSON.stringify({connection:{admin_base_url:origin,admin_api_key:"fixture-key",runner_hostname:"legacy-different-host"},enabled:false,disable_on_failure:false,auto_login:{enabled:true,managed_runtime:true,interval_seconds:15,login_accounts:[{email:"new@example.test",password:"fixture-password",totp_secret:seed,proxy:{protocol:"http",host:"127.0.0.1",port:proxy.port,username:"fixture-proxy-user",password:"fixture-proxy-password"}}]}}));
   try {
     account={id:7,name:"existing platform account",platform:"openai",type:"oauth",status:"error",schedulable:true,error_message:"401 invalid_grant",credentials:{email:"new@example.test",access_token:"fixture-private-platform-token",plan_type:"plus"},proxy_id:5};
     const directoryConfig=path.join(dir,"directory.json");
     const directoryStatus=path.join(dir,"directory-status.json");
-    fs.writeFileSync(directoryConfig,JSON.stringify({connection:{admin_base_url:origin,admin_api_key:"fixture-key",runner_hostname:""},enabled:false,disable_on_failure:false,auto_login:{enabled:false,login_accounts:[]}}));
+    fs.writeFileSync(directoryConfig,JSON.stringify({connection:{admin_base_url:origin,admin_api_key:"fixture-key",runner_hostname:"legacy-different-host"},enabled:false,disable_on_failure:false,auto_login:{enabled:false,login_accounts:[]}}));
     const directoryOutput=await run(driver,binary,directoryConfig,directoryStatus,{...process.env},["-directory-only"]);
     assert.match(directoryOutput,/PLATFORM DIRECTORY SDK PASS/);
     const directoryRaw=fs.readFileSync(directoryStatus,"utf8");

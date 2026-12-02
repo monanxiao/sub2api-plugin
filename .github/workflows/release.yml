@@ -1,0 +1,40 @@
+name: Publish plugin release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: plugin-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Verify signed release files
+        run: python3 tools/release/verify.py "$GITHUB_REF_NAME"
+
+      - name: Publish release and assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --title "gpt工具包 $GITHUB_REF_NAME" \
+            --notes-file '发布/RELEASE_NOTES.md' \
+            "发布/iq-guard-${GITHUB_REF_NAME#v}.s2plugin" \
+            '发布/publisher-config.yaml' \
+            '发布/CHECKSUMS.sha256'
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest

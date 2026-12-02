@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultPackage   = "./iq-guard-0.3.2.s2plugin"
+	defaultPackage   = "./发布/iq-guard-0.3.12.s2plugin"
 	defaultPublisher = "./publisher-config.yaml"
 	manifestName     = "manifest.json"
 	signatureName    = "signature.json"
@@ -197,7 +197,11 @@ func pack(root, keyPath, publisherPath, output string) error {
 		return fmt.Errorf("package exceeds the default extraction limit")
 	}
 
-	file, err := os.CreateTemp(filepath.Dir(output), ".iq-guard-*.s2plugin.tmp")
+	outputDir := filepath.Dir(output)
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		return fmt.Errorf("create package output directory: %w", err)
+	}
+	file, err := os.CreateTemp(outputDir, ".iq-guard-*.s2plugin.tmp")
 	if err != nil {
 		return err
 	}

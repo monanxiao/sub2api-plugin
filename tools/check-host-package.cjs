@@ -6,7 +6,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const root = path.resolve(__dirname, "..");
 const { version } = JSON.parse(fs.readFileSync(path.join(root, "manifest.source.json"), "utf8"));
-const artifact = path.resolve(process.argv[2] || path.join(root, `iq-guard-${version}.s2plugin`));
+const artifact = path.resolve(process.argv[2] || path.join(root, "发布", `iq-guard-${version}.s2plugin`));
 const hostSource = process.argv[3] || process.env.SUB2API_SOURCE;
 const reference = hostSource
   ? path.resolve(hostSource, "backend/internal/service")
@@ -21,7 +21,7 @@ const go = process.env.GO || (fs.existsSync(bundledGo) ? bundledGo : goFile);
 const dir = fs.mkdtempSync(path.join(root, ".host-package-check-"));
 function write(name, data) { const target = path.join(dir, name); fs.mkdirSync(path.dirname(target), {recursive:true}); fs.writeFileSync(target,data); }
 try {
-  const trust = fs.readFileSync(path.join(path.dirname(artifact), "publisher-config.yaml"),"utf8");
+  const trust = fs.readFileSync(path.join(root, "publisher-config.yaml"),"utf8");
   const publisher = trust.match(/^\s+(iqguard-[a-f0-9]+):\s*"([A-Za-z0-9+/=]+)"\s*$/m);
   if(!publisher) throw Error("publisher public configuration missing");
   let mod = fs.readFileSync(path.join(root,"go.mod"),"utf8").replace(/^module iqguard/m,"module github.com/Wei-Shaw/sub2api").replace(/^go [\d.]+/m,"go 1.27.4").replace(/^\s*github\.com\/Wei-Shaw\/sub2api v0\.0\.0\s*$/m,"").replace(/^replace github\.com\/Wei-Shaw\/sub2api => .*$/m,"");

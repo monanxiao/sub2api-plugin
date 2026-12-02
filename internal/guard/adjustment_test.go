@@ -99,6 +99,7 @@ func TestHealthReturnsCachedDirectoryWithoutCallingHost(t *testing.T) {
 	h := &guardTestHost{accounts: []*pluginv1.AccountInfo{active, temporarilyLimited, stopped}}
 	p := guardTestPlugin(newGuardTestHostClient(t, h), guardTestConfig())
 	p.refreshDirectory()
+	beforeCalls, beforeResolved := h.observedCalls()
 
 	want := []AccountView{
 		{ID: 41, Name: active.Name, Platform: "openai", AccountType: "oauth", Status: "active", Schedulable: true},
@@ -120,7 +121,7 @@ func TestHealthReturnsCachedDirectoryWithoutCallingHost(t *testing.T) {
 			t.Fatal("status unexpectedly contains raw account metadata")
 		}
 	}
-	if calls, resolved := h.observedCalls(); !reflect.DeepEqual(calls, []string{"ListAccounts"}) || len(resolved) != 0 {
+	if calls, resolved := h.observedCalls(); !reflect.DeepEqual(calls, beforeCalls) || !reflect.DeepEqual(resolved, beforeResolved) {
 		t.Fatalf("account cache or health triggered unexpected host calls: %v, resolved %v", calls, resolved)
 	}
 }

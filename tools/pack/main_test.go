@@ -44,7 +44,7 @@ func newFixture(t *testing.T) packFixture {
 		t.Fatal(err)
 	}
 	f.write(t, "manifest.source.json", manifest)
-	for _, paths := range [][]string{runtimePaths, requiredAssets, {"ui/index.html", "ui/iq/app.js", "ui/login/app.js", "ui/login/account-import.js", "ui/login/style.css"}} {
+	for _, paths := range [][]string{runtimePaths, requiredAssets, {"ui/index.html", "ui/iq/app.js", "ui/login/app.js", "ui/login/account-import.js", "ui/login/style.css", "ui/totp/totp.js", "ui/totp/app.js", "ui/totp/style.css"}} {
 		for _, name := range paths {
 			f.write(t, name, []byte("fixture: "+name))
 		}
@@ -90,7 +90,7 @@ func TestCombinedPackageKeepsIQGuardIdentityAndSignsAllAssets(t *testing.T) {
 	f.write(t, "runtimes/windows-amd64/iqguard.exe", []byte("development binary"))
 	f.write(t, "login-worker/config.json", []byte("local config fixture"))
 	t.Chdir(f.root)
-	f.output = filepath.Join(f.root, "iq-guard-0.3.2.s2plugin")
+	f.output = filepath.Join(f.root, "发布", "iq-guard-0.3.12.s2plugin")
 	if err := run([]string{"-key", f.key}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestCombinedPackageKeepsIQGuardIdentityAndSignsAllAssets(t *testing.T) {
 	if err := json.Unmarshal(files[manifestName], &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if manifest.ID != "local.iq-guard" || manifest.Version != "0.3.2" || len(manifest.Requires.Tested) != 0 {
+	if manifest.ID != "local.iq-guard" || manifest.Version != "0.3.12" || len(manifest.Requires.Tested) != 0 {
 		t.Fatalf("incorrect release identity: %+v", manifest)
 	}
 	if got := manifest.Capabilities; len(got) != 1 || got[0]["id"] != "openai.oauth.outbound_transport.v1" || got[0]["platform"] != "openai" || got[0]["account_type"] != "oauth" {
@@ -116,7 +116,7 @@ func TestCombinedPackageKeepsIQGuardIdentityAndSignsAllAssets(t *testing.T) {
 	if got := len(files); got != len(manifest.Files)+2 {
 		t.Fatalf("unexpected archive files: %d", got)
 	}
-	for _, name := range append(append([]string{}, requiredAssets...), "ui/iq/app.js", "ui/login/app.js", "ui/login/style.css") {
+	for _, name := range append(append([]string{}, requiredAssets...), "ui/iq/app.js", "ui/login/app.js", "ui/login/style.css", "ui/totp/totp.js", "ui/totp/app.js", "ui/totp/style.css") {
 		if manifest.Files[name] == "" || len(files[name]) == 0 {
 			t.Errorf("missing packaged asset: %s", name)
 		}

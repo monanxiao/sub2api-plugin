@@ -29,4 +29,5 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -buildvcs=false -
 
 if [ "$sign" = true ]; then
   go run -mod=readonly ./tools/pack -key "$SIGNING_KEY"
+  node tools/release/prepare.cjs
 fi

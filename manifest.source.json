@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "id": "local.iq-guard",
-  "name": "智商检测与自动登录",
-  "version": "0.3.2",
-  "description": "智商检测与账号自动登录授权可分别配置。",
+  "name": "gpt工具包",
+  "version": "0.3.12",
+  "description": "支持智商检测、掉线巡检及本地 2FA 验证码生成。",
   "requires": {
     "sub2api": ">=0.2.26 <0.3.0",
     "recommended_sub2api_version": "v0.2.26",

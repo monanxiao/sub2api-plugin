@@ -45,7 +45,7 @@ func TestNormalizePreservesLegacyIQSettingsAndBothModules(t *testing.T) {
 		t.Fatal("normalizing login settings changed existing IQ settings")
 	}
 	login := combined.AutoLogin
-	if !login.Enabled || login.IntervalSeconds != 45 || login.AdminAPIKey != "fixture-login-key" || len(login.LoginAccounts) != 1 {
+	if !login.Enabled || login.IntervalSeconds != 45 || login.AdminAPIKey != "fixture-iq-key" || len(login.LoginAccounts) != 1 {
 		t.Fatal("normalizing combined settings lost login configuration")
 	}
 	account := login.LoginAccounts[0]
@@ -116,7 +116,7 @@ func TestCombinedTestConfigOnlyValidates(t *testing.T) {
 		}
 	}
 	response, err := p.TestConfig(ctx, &pluginv1.TestConfigRequest{ConfigJson: []byte(`{"auto_login":{"unknown":true}}`)})
-	if err != nil || response.GetSuccess() || !strings.HasPrefix(response.GetMessage(), "自动登录") {
+	if err != nil || response.GetSuccess() || !strings.HasPrefix(response.GetMessage(), "掉线巡检") {
 		t.Fatal("saved configuration validation did not reject unknown login fields")
 	}
 }

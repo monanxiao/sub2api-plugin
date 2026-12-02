@@ -22,7 +22,7 @@ import (
 )
 
 const ID = "local.iq-guard"
-const Version = "0.3.2"
+const Version = "0.3.12"
 const Capability = "openai.oauth.outbound_transport.v1"
 
 type Record struct {
@@ -69,34 +69,40 @@ type ManualJob struct {
 }
 type Plugin struct {
 	pluginv1.UnimplementedTransportPluginServer
-	mu               sync.Mutex
-	config           config.Config
-	state            State
-	broker           *hcplugin.GRPCBroker
-	conn             *grpc.ClientConn
-	host             pluginv1.HostServiceClient
-	loaded           bool
-	running          bool
-	clearing         bool
-	configured       bool
-	next             time.Time
-	started          time.Time
-	lastError        string
-	cancel           context.CancelFunc
-	stop             chan struct{}
-	stopOnce         sync.Once
-	transport        *transport.Transport
-	probe            func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config, config.Question) (string, error)
-	modelCheck       func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config) (string, error)
-	accounts         []AccountView
-	directoryTotal   *int
-	skippedAccounts  []SkippedAccountView
-	directoryError   string
-	directoryRefresh time.Time
-	directoryRunning bool
-	currentJobID     string
-	runSource        string
-	runtimeID        string
+	mu                     sync.Mutex
+	config                 config.Config
+	state                  State
+	broker                 *hcplugin.GRPCBroker
+	conn                   *grpc.ClientConn
+	host                   pluginv1.HostServiceClient
+	loaded                 bool
+	running                bool
+	clearing               bool
+	configured             bool
+	next                   time.Time
+	started                time.Time
+	lastError              string
+	cancel                 context.CancelFunc
+	stop                   chan struct{}
+	stopOnce               sync.Once
+	transport              *transport.Transport
+	probe                  func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config, config.Question) (string, error)
+	modelCheck             func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config) (string, error)
+	accountRows            []AccountRow
+	directoryTotal         *int
+	directoryError         string
+	directoryRefresh       time.Time
+	directoryRunning       bool
+	directoryCancel        context.CancelFunc
+	modelDirectoryRevision uint64
+	modelConfirmations     map[int64]modelConfirmation
+	directorySignatures    map[int64][32]byte
+	directorySequence      uint64
+	directoryApplied       uint64
+	modelScanOffset        int
+	currentJobID           string
+	runSource              string
+	runtimeID              string
 }
 
 type AccountView struct {
@@ -170,6 +176,7 @@ func (p *Plugin) Close() {
 	p.stopOnce.Do(func() {
 		close(p.stop)
 		p.mu.Lock()
+		p.resetModelDirectoryLocked()
 		if p.cancel != nil {
 			p.cancel()
 		}
@@ -212,6 +219,8 @@ func (p *Plugin) BindHostServices(ctx context.Context, host pluginv1.HostService
 	p.mu.Lock()
 	p.host = host
 	p.loaded = false
+	p.resetModelDirectoryLocked()
+	p.clearDirectoryLocked()
 	p.mu.Unlock()
 	if err := p.load(ctx); err != nil {
 		p.setError(err.Error())
@@ -263,6 +272,9 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *pluginv1.ApplyConfigRequest
 	// Targets and the run command arrive in one authenticated save operation.
 	// A later administrator's save can never change this command's snapshot.
 	submit = submit && !p.manualJobSeenLocked(jobID)
+	if submit && c.Model != p.config.Model {
+		return &pluginv1.ApplyConfigResponse{Message: "请先保存并确认检测模型"}, nil
+	}
 	if submit && (p.running || ctx.Err() != nil) {
 		return &pluginv1.ApplyConfigResponse{Message: "已有检测任务运行中或请求已取消，未启动新任务"}, nil
 	}
@@ -281,6 +293,10 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *pluginv1.ApplyConfigRequest
 			p.cancel()
 		}
 		p.next = time.Time{}
+	}
+	if previous.Model != current.Model {
+		p.resetModelDirectoryLocked()
+		go p.refreshDirectory()
 	}
 	p.config = c
 	p.configured = true
@@ -303,15 +319,13 @@ func (p *Plugin) manualJobSeenLocked(id string) bool {
 func (p *Plugin) checkManualRequest(ctx context.Context, c config.Config) error {
 	p.mu.Lock()
 	host, ready, busy := p.host, p.loaded, p.running || p.clearing
+	revision := p.modelDirectoryRevision
 	p.mu.Unlock()
 	if host == nil || !ready {
 		return errors.New("HostService 未就绪，请先启用插件")
 	}
 	if busy {
 		return errors.New("已有检测任务运行中，请等待完成")
-	}
-	if c.RunnerHostname != "" && c.RunnerHostname != hostname() {
-		return errors.New("当前容器不是配置的检测实例")
 	}
 	if c.DisableOnFailure && c.AdminAPIKey == "" {
 		return errors.New("请先保存自动停调度所需的管理密钥，或关闭自动停调度")
@@ -325,19 +339,33 @@ func (p *Plugin) checkManualRequest(ctx context.Context, c config.Config) error 
 	if err != nil || r == nil {
 		return errors.New("读取账号列表失败，未启动立即检测")
 	}
-	available := map[int64]bool{}
-	for _, a := range r.Accounts {
-		if eligible, _ := accountEligibility(a, time.Now()); eligible {
-			available[a.Id] = true
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.modelDirectoryRevision != revision || c.Model != p.config.Model {
+		return errors.New("账号目录或检测模型已变更，请刷新后重试")
+	}
+	return p.checkManualTargetsLocked(r.Accounts, c, "未启动立即检测")
+}
+
+func (p *Plugin) checkManualTargetsLocked(accounts []*pluginv1.AccountInfo, c config.Config, suffix string) error {
+	available := make(map[int64]bool, len(accounts))
+	now := time.Now()
+	for _, a := range accounts {
+		if eligible, _ := accountEligibility(a, now); eligible {
+			signature := accountDirectorySignature(a)
+			if p.directorySignatures[a.Id] == signature {
+				available[a.Id], _ = p.modelReadinessLocked(a.Id, signature, c.Model, now)
+			}
 		}
 	}
 	for _, id := range c.ManualAccountIDs {
 		if !available[id] {
-			return fmt.Errorf("账号 #%d 不存在或当前不可检测，未启动立即检测", id)
+			return fmt.Errorf("账号 #%d 不存在或当前不可检测，%s", id, suffix)
 		}
 	}
 	return nil
 }
+
 func (p *Plugin) TestConfig(ctx context.Context, r *pluginv1.TestConfigRequest) (*pluginv1.TestConfigResponse, error) {
 	c, err := config.Parse(r.ConfigJson)
 	if err != nil {
@@ -360,43 +388,15 @@ func (p *Plugin) TestConfig(ctx context.Context, r *pluginv1.TestConfigRequest) 
 	}
 	// Validate selected targets so an unavailable account cannot silently turn
 	// into an all-account operation. Stopped accounts remain eligible for checks.
-	if len(c.ManualAccountIDs) > 0 {
+	if err := p.checkManualRequest(ctx, c); err != nil {
 		p.mu.Lock()
-		host := p.host
-		ready := p.loaded
-		busy := p.running || p.clearing
-		p.mu.Unlock()
-		if host == nil || !ready {
-			return &pluginv1.TestConfigResponse{Message: "HostService 未就绪，请先启用插件"}, nil
-		}
-		if busy {
-			return &pluginv1.TestConfigResponse{Message: "已有检测任务运行中，请等待完成"}, nil
-		}
-		queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		directory, err := host.ListAccounts(queryCtx, &pluginv1.ListAccountsRequest{Platform: "openai", AccountType: "oauth"})
-		cancel()
-		if err != nil || directory == nil {
-			return &pluginv1.TestConfigResponse{Message: "读取账号列表失败，未启动立即检测"}, nil
-		}
-		available := map[int64]bool{}
-		for _, a := range directory.Accounts {
-			if eligible, _ := accountEligibility(a, time.Now()); eligible {
-				available[a.Id] = true
-			}
-		}
-		for _, id := range c.ManualAccountIDs {
-			if !available[id] {
-				return &pluginv1.TestConfigResponse{Message: fmt.Sprintf("账号 #%d 不存在或当前不可检测，未启动立即检测", id)}, nil
-			}
-		}
+		defer p.mu.Unlock()
+		return &pluginv1.TestConfigResponse{Message: err.Error(), StatusJson: p.statusJSONLocked("")}, nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.host == nil || !p.loaded {
 		return &pluginv1.TestConfigResponse{Message: "HostService 未就绪，请检查宿主版本与插件绑定"}, nil
-	}
-	if c.RunnerHostname != "" && c.RunnerHostname != hostname() {
-		return &pluginv1.TestConfigResponse{Message: "当前容器不是配置的检测实例，请在指定实例发起立即检测"}, nil
 	}
 	if c.DisableOnFailure && c.AdminAPIKey == "" {
 		return &pluginv1.TestConfigResponse{Message: "自动停调度已开启，请先保存管理密钥，或关闭自动停调度后再检测"}, nil
@@ -410,6 +410,9 @@ func (p *Plugin) TestConfig(ctx context.Context, r *pluginv1.TestConfigRequest) 
 	}
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return &pluginv1.TestConfigResponse{Message: "创建检测任务失败"}, nil
+	}
+	if c.Model != p.config.Model {
+		return &pluginv1.TestConfigResponse{Message: "请先保存并确认检测模型"}, nil
 	}
 	jobID := "manual-" + hex.EncodeToString(nonce[:])
 	p.startJobLocked(c, jobID, "manual")
@@ -427,9 +430,23 @@ func (p *Plugin) statusJSONLocked(jobID string) string {
 			visible = append(visible, record)
 		}
 	}
-	x := map[string]any{"running": p.running, "enabled": p.config.Enabled, "last_run": p.state.LastRun, "last_error": p.lastError, "history": p.state.History, "quarantined": visible, "host_ready": p.host != nil && p.loaded, "hostname": hostname(), "accounts": p.accounts, "directory_error": p.directoryError, "run_source": p.runSource, "current_job_id": p.currentJobID, "last_job_id": p.state.LastJobID, "last_job_source": p.state.LastJobSource, "last_job_status": p.state.LastJobStatus}
+	x := map[string]any{"running": p.running, "enabled": p.config.Enabled, "last_run": p.state.LastRun, "last_error": p.lastError, "history": p.state.History, "quarantined": visible, "host_ready": p.host != nil && p.loaded, "hostname": hostname(), "directory_error": p.directoryError, "run_source": p.runSource, "current_job_id": p.currentJobID, "last_job_id": p.state.LastJobID, "last_job_source": p.state.LastJobSource, "last_job_status": p.state.LastJobStatus}
 	x["directory_total"] = p.directoryTotal
-	x["skipped_accounts"] = p.skippedAccounts
+	rows := p.accountRowsLocked()
+	var ready []AccountView
+	var skipped []SkippedAccountView
+	if rows != nil {
+		ready = make([]AccountView, 0, len(rows))
+		skipped = make([]SkippedAccountView, 0)
+		for _, row := range rows {
+			if row.CanCheck {
+				ready = append(ready, row.AccountView)
+			} else {
+				skipped = append(skipped, SkippedAccountView{ID: row.ID, Name: row.Name, Reason: row.SkipReason})
+			}
+		}
+	}
+	x["accounts"], x["skipped_accounts"], x["account_rows"] = ready, skipped, rows
 	if n := len(p.state.ClearedRecords); n > 0 {
 		last := p.state.ClearedRecords[n-1]
 		x["last_clear_records_request_id"] = last.RequestID
@@ -547,54 +564,44 @@ func (p *Plugin) loop() {
 	}
 }
 
-func (p *Plugin) refreshDirectory() {
-	p.mu.Lock()
-	if p.directoryRunning || p.host == nil {
-		p.mu.Unlock()
-		return
-	}
-	p.directoryRunning = true
-	h := p.host
-	p.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	r, err := h.ListAccounts(ctx, &pluginv1.ListAccountsRequest{Platform: "openai", AccountType: "oauth"})
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.directoryRunning = false
-	p.directoryRefresh = time.Now()
-	if err != nil || r == nil {
-		p.accounts = nil
-		p.directoryTotal = nil
-		p.skippedAccounts = nil
-		p.directoryError = "读取账号列表失败；请检查宿主服务与绑定"
-		return
-	}
-	p.cacheDirectoryLocked(r, time.Now())
+func (p *Plugin) clearDirectoryLocked() {
+	p.accountRows = nil
+	p.directoryTotal = nil
+	p.directorySignatures = nil
+	p.modelConfirmations = nil
+	p.directoryError = "读取账号列表失败；请检查宿主服务与绑定"
 }
 
 func (p *Plugin) cacheDirectoryLocked(r *pluginv1.ListAccountsResponse, now time.Time) {
 	total := len(r.Accounts)
 	p.directoryTotal = &total
-	p.accounts = make([]AccountView, 0, len(r.Accounts))
-	p.skippedAccounts = make([]SkippedAccountView, 0)
+	p.accountRows = make([]AccountRow, 0, total)
+	signatures := make(map[int64][32]byte, total)
 	for _, a := range r.Accounts {
-		if eligible, schedulingEnabled, reason := accountEligibilityReason(a, now); eligible {
-			p.accounts = append(p.accounts, AccountView{a.Id, short(a.Name, 120), a.Platform, a.AccountType, a.Status, schedulingEnabled})
-		} else {
-			skipped := SkippedAccountView{Reason: reason}
-			if a != nil {
-				skipped.ID, skipped.Name = a.Id, short(a.Name, 120)
-			}
-			p.skippedAccounts = append(p.skippedAccounts, skipped)
+		eligible, schedulingEnabled, state, reason := accountEligibilityState(a, now)
+		view := AccountView{}
+		if a != nil {
+			view = AccountView{a.Id, short(a.Name, 120), a.Platform, a.AccountType, a.Status, schedulingEnabled}
+		}
+		signature := accountDirectorySignature(a)
+		if eligible {
+			signatures[view.ID] = signature
+		}
+		p.accountRows = append(p.accountRows, AccountRow{AccountView: view, CanCheck: eligible, State: state, SkipReason: reason, directorySignature: signature})
+	}
+	for id, confirmation := range p.modelConfirmations {
+		if signatures[id] != confirmation.signature {
+			delete(p.modelConfirmations, id)
 		}
 	}
+	p.directorySignatures = signatures
 	p.directoryError = ""
 }
+
 func (p *Plugin) tick(now time.Time) {
 	p.mu.Lock()
 	c := p.config
-	if !c.Enabled || p.host == nil || !p.loaded || p.running || p.clearing || c.RunnerHostname != "" && c.RunnerHostname != hostname() {
+	if !c.Enabled || p.host == nil || !p.loaded || p.running || p.clearing {
 		p.mu.Unlock()
 		return
 	}
@@ -734,7 +741,7 @@ func fingerprint(c config.Config) string {
 }
 func (p *Plugin) run(ctx context.Context, c config.Config, window string) error {
 	p.mu.Lock()
-	h := p.host
+	h, revision := p.host, p.modelDirectoryRevision
 	digest := fingerprint(c)
 	if p.state.Digest != digest {
 		p.state.Failures = map[int64]int{}
@@ -753,28 +760,30 @@ func (p *Plugin) run(ctx context.Context, c config.Config, window string) error 
 	if err != nil {
 		return err
 	}
+	p.mu.Lock()
+	p.directorySequence++
+	sequence := p.directorySequence
+	p.mu.Unlock()
 	queryCtx, qcancel := context.WithTimeout(ctx, 15*time.Second)
 	accounts, err := h.ListAccounts(queryCtx, &pluginv1.ListAccountsRequest{Platform: "openai", AccountType: "oauth"})
 	qcancel()
+	p.mu.Lock()
+	if ctx.Err() != nil || p.modelDirectoryRevision != revision {
+		p.mu.Unlock()
+		return context.Canceled
+	}
+	p.applyDirectoryLocked(sequence, accounts, err)
 	if err != nil || accounts == nil {
+		p.mu.Unlock()
 		return errors.New("读取账号目录失败")
 	}
-	p.mu.Lock()
-	p.cacheDirectoryLocked(accounts, time.Now())
-	p.mu.Unlock()
 	if strings.HasPrefix(window, "manual-") && len(c.ManualAccountIDs) > 0 {
-		available := map[int64]bool{}
-		for _, a := range accounts.Accounts {
-			if eligible, _ := accountEligibility(a, time.Now()); eligible {
-				available[a.Id] = true
-			}
-		}
-		for _, id := range c.ManualAccountIDs {
-			if !available[id] {
-				return fmt.Errorf("账号 #%d 已不存在或当前不可检测，本次立即检测未执行", id)
-			}
+		if err := p.checkManualTargetsLocked(accounts.Accounts, c, "本次立即检测未执行"); err != nil {
+			p.mu.Unlock()
+			return err
 		}
 	}
+	p.mu.Unlock()
 	adminClient, err := check.Client("")
 	if err != nil {
 		return err
@@ -794,6 +803,9 @@ accountLoop:
 		}
 		eligible, schedulingEnabled := accountEligibility(a, time.Now())
 		if !eligible {
+			if manualTargets[a.GetId()] {
+				return stoppedManualTarget(a.Id)
+			}
 			continue
 		}
 		if len(manualTargets) > 0 && !manualTargets[a.Id] {
@@ -801,7 +813,16 @@ accountLoop:
 		}
 		// Keep unresolved stops until a passing round verifies the live switch.
 		// A directory snapshot may predate a stop submitted by this plugin.
+		signature := accountDirectorySignature(a)
 		p.mu.Lock()
+		ready, _ := p.modelReadinessLocked(a.Id, signature, c.Model, time.Now())
+		if !ready || p.directorySignatures[a.Id] != signature || p.modelDirectoryRevision != revision {
+			p.mu.Unlock()
+			if manualTargets[a.Id] {
+				return stoppedManualTarget(a.Id)
+			}
+			continue
+		}
 		trackedStop := false
 		for _, x := range p.state.Quarantined {
 			if x.AccountID == a.Id {
@@ -812,7 +833,8 @@ accountLoop:
 		p.mu.Unlock()
 		outcomes := make([]Outcome, 0, len(c.Questions))
 		probeConfig := c
-		modelChecked := p.modelCheck == nil
+		modelChecked := false
+		var checkedIdentity [32]byte
 		for _, q := range c.Questions {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -820,40 +842,55 @@ accountLoop:
 			r := Record{Time: time.Now().Format(time.RFC3339), AccountID: a.Id, AccountName: short(a.Name, 120), Question: q.Name, Expected: short(q.Answer, 500), RoundID: window}
 			start := time.Now()
 			probeCtx, pcancel := context.WithTimeout(ctx, time.Duration(c.TimeoutSeconds)*time.Second)
-			identity, resolveErr := h.ResolveOutboundIdentity(probeCtx, &pluginv1.ResolveOutboundIdentityRequest{AccountId: a.Id})
-			var answer string
-			var probeErr error
-			if resolveErr != nil || identity == nil || !identity.Found || identity.Token == "" || identity.AccountId != a.Id || identity.Platform != "openai" || identity.AccountType != "oauth" {
-				probeErr = errors.New("账号出站身份不可用（不支持的身份或账号状态已变化）")
-			} else {
-				if !modelChecked {
-					model, modelErr := p.modelCheck(probeCtx, identity, c)
-					if modelErr != nil || strings.TrimSpace(model) == "" {
-						pcancel()
-						if modelErr == nil {
-							modelErr = errors.New("模型权限未确认：账号未返回可用模型 ID")
-						}
-						if err := p.recordModelSkip(ctx, a, window, modelErr.Error(), time.Since(start)); err != nil {
-							return err
-						}
-						continue accountLoop
-					}
-					probeConfig.Model = model
+			identity, probeErr := resolveCheckIdentity(probeCtx, h, a.Id)
+			var identitySignature [32]byte
+			if probeErr == nil {
+				identitySignature = outboundIdentitySignature(identity)
+			}
+			if probeErr == nil && (!modelChecked || identitySignature != checkedIdentity) {
+				pcancel()
+				modelCtx, cancel := context.WithTimeout(ctx, modelConfirmationTimeout)
+				var model string
+				model, probeErr = p.modelCheck(modelCtx, identity, c)
+				if probeErr == nil {
+					probeErr = modelCtx.Err()
+				}
+				cancel()
+				if probeErr == nil && strings.TrimSpace(model) == "" {
+					probeErr = errors.New("模型权限未确认：账号未返回可用模型 ID")
+				}
+				if probeErr == nil && ctx.Err() == nil {
 					modelChecked = true
-					// The model catalog lookup must not consume the question's timeout.
+					checkedIdentity = identitySignature
+					probeConfig.Model = model
+					p.recordModelConfirmation(a.Id, signature, identitySignature, c.Model, revision, start, true)
+				}
+				// The model catalog lookup must not consume the question's timeout.
+				probeCtx, pcancel = context.WithTimeout(ctx, time.Duration(c.TimeoutSeconds)*time.Second)
+			}
+			var answer string
+			if probeErr == nil && ctx.Err() == nil {
+				p.mu.Lock()
+				ready, _ := p.modelReadinessLocked(a.Id, signature, c.Model, time.Now())
+				current := ready && p.modelDirectoryRevision == revision && p.directorySignatures[a.Id] == signature && p.modelConfirmations[a.Id].identity == checkedIdentity
+				p.mu.Unlock()
+				if !current {
 					pcancel()
-					probeCtx, pcancel = context.WithTimeout(ctx, time.Duration(c.TimeoutSeconds)*time.Second)
+					if manualTargets[a.Id] {
+						return stoppedManualTarget(a.Id)
+					}
+					continue accountLoop
 				}
 				answer, probeErr = p.probe(probeCtx, identity, probeConfig, q)
+			} else if probeErr != nil {
+				modelChecked = false
 			}
 			pcancel()
-			if !modelChecked {
-				if err := p.recordModelSkip(ctx, a, window, "模型权限未确认："+probeErr.Error(), time.Since(start)); err != nil {
-					return err
-				}
-				continue accountLoop
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if check.IsModelUnavailable(probeErr) {
+			if !modelChecked || check.IsModelUnavailable(probeErr) {
+				p.recordModelConfirmation(a.Id, signature, identitySignature, c.Model, revision, time.Now(), false)
 				if err := p.recordModelSkip(ctx, a, window, probeErr.Error(), time.Since(start)); err != nil {
 					return err
 				}
@@ -961,6 +998,10 @@ accountLoop:
 		}
 	}
 	return nil
+}
+
+func stoppedManualTarget(id int64) error {
+	return fmt.Errorf("账号 #%d 当前不可检测，已停止本次立即检测", id)
 }
 
 func (p *Plugin) recordModelSkip(ctx context.Context, account *pluginv1.AccountInfo, window, reason string, latency time.Duration) error {

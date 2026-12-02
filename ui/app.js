@@ -7,10 +7,35 @@
   const connected = parent !== window && Boolean(bridgeToken) && /^https?:\/\//u.test(hostOrigin);
   const pending = new Map();
   const rootByModule = new Map();
+  const drafts = new Map();
   const navigation = document.getElementById('modules');
   const tabs = [...navigation.querySelectorAll('[role=tab]')];
+  const element = (id) => document.getElementById(id);
+  const shared = {
+    form: element('shared-config'),
+    fields: element('shared-fields'),
+    address: element('shared-admin-base-url'),
+    key: element('shared-admin-api-key'),
+    clear: element('shared-clear-admin-key'),
+    keyState: element('shared-key-state'),
+    clearRow: element('shared-clear-key-row'),
+    migration: element('shared-migration'),
+    source: element('shared-migration-source'),
+    save: element('shared-save'),
+    test: element('shared-test'),
+    reload: element('shared-reload'),
+    message: element('shared-message'),
+  };
+  const defaultAddress = 'http://127.0.0.1:8080';
+  const operationFields = ['manual_request_id', 'manual_runtime_id', 'clear_records_request_id',
+    'clear_records_runtime_id', 'clear_records_kind'];
   let counter = 0;
   let closed = false;
+  let loaded = false;
+  let busy = false;
+  let storedConnection = connectionFrom({});
+  let previousConnections = null;
+  const knownKeys = new Set();
   let writeQueue = Promise.resolve();
 
   function object(value) {
@@ -50,25 +75,197 @@
     }
   }
 
+  function connectionFrom(raw) {
+    const string = (value) => typeof value === 'string' ? value.trim() : '';
+    return { admin_base_url: string(raw.admin_base_url) || defaultAddress,
+      admin_api_key: string(raw.admin_api_key) };
+  }
+
+  function withoutConnection(raw) {
+    const { admin_base_url, admin_api_key, runner_hostname, ...business } = raw;
+    return business;
+  }
+
+  function addressOrigin(address) {
+    try {
+      return new URL(address).origin;
+    } catch {
+      return address;
+    }
+  }
+
   function splitConfig(config) {
     if (!object(config)) throw new Error('宿主未返回已保存的配置。');
-    const { auto_login: login, ...iq } = config;
-    if (login !== undefined && !object(login)) throw new Error('自动登录的保存配置格式无效。');
-    return { iq, login };
+    const { connection, auto_login: login, ...iq } = config;
+    if (login !== undefined && !object(login)) throw new Error('掉线巡检的保存配置格式无效。');
+    if (connection !== undefined && !object(connection)) throw new Error('共用配置格式无效。');
+    const saved = { iq: withoutConnection(iq), login: withoutConnection(login || {}) };
+    for (const value of [connection, iq, login]) {
+      if (typeof value?.admin_api_key === 'string' && value.admin_api_key.trim()) {
+        knownKeys.add(value.admin_api_key.trim());
+      }
+    }
+    if (connection !== undefined) return { ...saved, connection: connectionFrom(connection) };
+
+    const legacy = { iq: connectionFrom(iq), login: connectionFrom(login || {}) };
+    const hasIQConnection = ['admin_base_url', 'admin_api_key'].some((key) =>
+      typeof iq[key] === 'string' && iq[key].trim());
+    if (legacy.iq.admin_api_key && legacy.login.admin_api_key &&
+        typeof iq.admin_base_url === 'string' && iq.admin_base_url.trim() &&
+        typeof login?.admin_base_url === 'string' && login.admin_base_url.trim() &&
+        addressOrigin(legacy.iq.admin_base_url) !== addressOrigin(legacy.login.admin_base_url)) {
+      return { ...saved, connection: null, legacy };
+    }
+    return { ...saved, connection: legacy.login.admin_api_key || !hasIQConnection ? legacy.login : legacy.iq };
   }
 
-  function moduleConfig(config, module) {
-    return splitConfig(config)[module] || {};
+  function redact(value) {
+    let text = String(value ?? '');
+    const keys = new Set([...knownKeys, shared.key.value.trim()]);
+    for (const draft of drafts.values()) {
+      for (const secret of draft.secrets?.() || []) keys.add(secret);
+    }
+    const values = [...keys].filter((key) => typeof key === 'string' && key);
+    for (const key of values.sort((a, b) => b.length - a.length)) {
+      text = text.replaceAll(key, '[已隐藏]');
+      try {
+        text = text.replaceAll(encodeURIComponent(key), '[已隐藏]');
+      } catch {
+        // The original key was already removed above.
+      }
+    }
+    return text;
   }
 
-  function mergeConfig(config, update, module) {
-    const { iq, login } = splitConfig(config);
-    if (!object(update)) throw new Error('提交的配置格式无效。');
-    if (module === 'iq') return login === undefined ? { ...update } : { ...update, auto_login: login };
-    // An IQ command is valid only in its original save request.
-    for (const name of ['manual_request_id', 'manual_runtime_id', 'clear_records_request_id',
-      'clear_records_runtime_id', 'clear_records_kind']) delete iq[name];
-    return { ...iq, auto_login: update };
+  function clearOperations(iq) {
+    for (const field of operationFields) delete iq[field];
+    return iq;
+  }
+
+  function sharedMessage(value = '', kind = '') {
+    shared.message.textContent = redact(value);
+    shared.message.className = kind;
+  }
+
+  function focusConnection(field) {
+    select(element('tab-config'));
+    field.setAttribute('aria-invalid', 'true');
+    field.focus();
+  }
+
+  function updateKeyState() {
+    const hasStoredKey = Boolean(storedConnection.admin_api_key);
+    shared.clearRow.hidden = !hasStoredKey;
+    const sameAddress = addressOrigin(shared.address.value.trim() || defaultAddress) === addressOrigin(storedConnection.admin_base_url);
+    if (!hasStoredKey) shared.keyState.textContent = '掉线巡检需完整权限管理密钥。';
+    else if (!sameAddress) shared.keyState.textContent = '管理地址已变更，请填写该宿主的密钥。';
+    else shared.keyState.textContent = '已保存密钥，留空保留。';
+  }
+
+  function fillConnection(connection) {
+    storedConnection = connection;
+    shared.address.value = connection.admin_base_url;
+    shared.key.value = '';
+    shared.clear.checked = false;
+    updateKeyState();
+  }
+
+  function applyConfig(config) {
+    const saved = splitConfig(config);
+    previousConnections = saved.legacy || null;
+    shared.migration.hidden = !previousConnections;
+    shared.source.value = '';
+    for (const option of [...shared.source.options].slice(1)) {
+      const name = option.value === 'iq' ? '原智商检测连接' : '原掉线巡检连接';
+      option.textContent = previousConnections ? `${name}（${previousConnections[option.value].admin_base_url}）` : name;
+    }
+    fillConnection(saved.connection || connectionFrom({}));
+    for (const [name, draft] of drafts) draft.apply(saved[name]);
+  }
+
+  function setBusy(active) {
+    busy = active;
+    shared.fields.disabled = active || !loaded;
+    shared.save.disabled = active || !loaded;
+    shared.test.disabled = active || !loaded;
+    for (const draft of drafts.values()) draft.setBusy(active || !loaded);
+  }
+
+  function readConnection() {
+    for (const field of [shared.address, shared.key, shared.source]) field.removeAttribute('aria-invalid');
+    if (previousConnections && !shared.source.value) {
+      focusConnection(shared.source);
+      throw new Error('请选择要共用的旧连接。');
+    }
+    const address = shared.address.value.trim() || defaultAddress;
+    const retainKey = !shared.clear.checked && addressOrigin(address) === addressOrigin(storedConnection.admin_base_url);
+    return { admin_base_url: address,
+      admin_api_key: shared.key.value.trim() || (retainKey ? storedConnection.admin_api_key : '') };
+  }
+
+  async function loadConfig() {
+    if (busy) return;
+    setBusy(true);
+    shared.reload.hidden = true;
+    sharedMessage('正在读取插件配置…');
+    try {
+      const { config } = await ask('config.load');
+      if (closed) return;
+      applyConfig(config);
+      loaded = true;
+      sharedMessage('');
+    } catch (error) {
+      if (closed) return;
+      shared.reload.hidden = false;
+      sharedMessage(error.message, 'error');
+      select(element('tab-config'));
+    } finally {
+      if (!closed) setBusy(false);
+    }
+  }
+
+  async function saveConfig() {
+    if (busy || !loaded) return;
+    let connection, iq, login;
+    try {
+      connection = readConnection();
+      iq = clearOperations(drafts.get('iq').read(connection));
+      login = drafts.get('login').read(connection);
+    } catch (error) {
+      sharedMessage(error.message, 'error');
+      return;
+    }
+    setBusy(true);
+    sharedMessage('正在保存配置…');
+    try {
+      const saved = await serialize(() => ask('config.save', { config: { ...iq, auto_login: login, connection } }, 31000));
+      if (closed) return;
+      applyConfig(saved.config);
+      sharedMessage('配置已保存。', 'success');
+    } catch (error) {
+      if (closed) return;
+      sharedMessage(error.message, 'error');
+      setBusy(false);
+      if (/密钥/u.test(error.message)) focusConnection(shared.key);
+      else if (/管理地址|管理 API/u.test(error.message)) focusConnection(shared.address);
+      else if (error.message.startsWith('智商检测：')) drafts.get('iq').revealError(error.message);
+      else if (error.message.startsWith('掉线巡检：')) drafts.get('login').revealError(error.message);
+    } finally {
+      if (!closed) setBusy(false);
+    }
+  }
+
+  async function testConfig() {
+    if (busy || !loaded) return;
+    setBusy(true);
+    try {
+      const { result } = await serialize(() => ask('config.test', {}, 31000));
+      if (!closed) sharedMessage(result?.message || '校验完成。', result?.success ? 'success' : 'error');
+    } catch (error) {
+      if (!closed) sharedMessage(error.message, 'error');
+    } finally {
+      if (!closed) setBusy(false);
+    }
   }
 
   function moduleStatus(result, module) {
@@ -85,21 +282,17 @@
 
   async function request(module, type, payload, timeout) {
     switch (type) {
-      case 'config.load': {
-        const { config } = await ask(type, {}, timeout);
-        return { config: moduleConfig(config, module) };
-      }
-      case 'config.save':
+      case 'iq.command':
+        if (module !== 'iq') throw new Error('不支持此配置页操作。');
         return serialize(async () => {
           const { config } = await ask('config.load');
-          const update = mergeConfig(config, payload.config, module);
-          const saved = await ask(type, { config: update }, timeout);
-          return { config: moduleConfig(saved.config, module) };
-        });
-      case 'config.test':
-        return serialize(async () => {
-          const { result } = await ask(type, {}, timeout);
-          return { result: { success: result?.success === true, message: result?.message } };
+          const saved = splitConfig(config);
+          if (!saved.connection) {
+            select(element('tab-config'));
+            throw new Error('请先确认并保存共用连接。');
+          }
+          return ask('config.save', { config: { ...clearOperations(saved.iq), ...payload,
+            auto_login: saved.login, connection: saved.connection } }, timeout);
         });
       case 'plugin.status': {
         const { result } = await ask(type, {}, timeout);
@@ -121,6 +314,8 @@
   }
 
   for (const tab of tabs) {
+    tab.addEventListener('click', () => select(tab));
+    if (tab.id === 'tab-config') continue;
     const panel = document.getElementById(tab.getAttribute('aria-controls'));
     const template = panel.querySelector('template');
     const root = panel.attachShadow({ mode: 'open' });
@@ -130,9 +325,13 @@
     rootByModule.set(module, Object.freeze({
       root,
       connected,
+      registerDraft: (draft) => drafts.set(module, draft),
+      activate: () => select(tab),
+      focusKey: () => focusConnection(shared.key),
+      hasSavedKey: () => Boolean(storedConnection.admin_api_key) && (!previousConnections || loaded && Boolean(shared.source.value)),
+      redact,
       request: (type, payload = {}, timeout) => request(module, type, payload, timeout),
     }));
-    tab.addEventListener('click', () => select(tab));
   }
   // Deferred module scripts are served with this entrypoint and mount once.
   window.pluginWorkspace = Object.freeze({ panel: (name) => rootByModule.get(name) });
@@ -162,6 +361,10 @@
   addEventListener('message', receive);
   addEventListener('pagehide', () => {
     closed = true;
+    knownKeys.clear();
+    previousConnections = null;
+    storedConnection = connectionFrom({});
+    shared.key.value = '';
     removeEventListener('message', receive);
     for (const entry of pending.values()) {
       clearTimeout(entry.timer);
@@ -169,6 +372,15 @@
     }
     pending.clear();
   }, { once: true });
+  shared.form.addEventListener('submit', (event) => event.preventDefault());
+  shared.save.addEventListener('click', saveConfig);
+  shared.test.addEventListener('click', testConfig);
+  shared.reload.addEventListener('click', loadConfig);
+  shared.source.addEventListener('change', () => fillConnection(previousConnections?.[shared.source.value] || connectionFrom({})));
+  shared.address.addEventListener('input', updateKeyState);
+  shared.key.addEventListener('input', () => { if (shared.key.value) shared.clear.checked = false; });
+  shared.clear.addEventListener('change', () => { if (shared.clear.checked) shared.key.value = ''; });
+  document.addEventListener('DOMContentLoaded', loadConfig, { once: true });
   send('sub2api.plugin.ready');
   send('ui.resize', { height: 640 });
 })();
