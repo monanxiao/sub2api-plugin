@@ -17,6 +17,7 @@ import (
 	hclog "github.com/hashicorp/go-hclog"
 	hcplugin "github.com/hashicorp/go-plugin"
 	"google.golang.org/grpc"
+	"iqguard/internal/guard"
 )
 
 type fixtureHost struct {
@@ -89,9 +90,10 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	defer cancel()
 	info, err := p.GetInfo(ctx, &pluginv1.GetInfoRequest{})
-	if err != nil || info.GetPluginId() != "local.iq-guard" || len(info.GetCapabilities()) != 1 || info.Capabilities[0] != "openai.oauth.outbound_transport.v1" {
-		return fmt.Errorf("merged SDK identity mismatch: %v", err)
+	if err != nil || info.GetPluginId() != guard.ID || info.GetPluginVersion() != guard.Version || len(info.GetCapabilities()) != 1 || info.Capabilities[0] != "openai.oauth.outbound_transport.v1" {
+		return fmt.Errorf("merged SDK identity mismatch: version=%s expected=%s error=%v", info.GetPluginVersion(), guard.Version, err)
 	}
+	fmt.Println("RUNTIME VERSION PASS:", info.GetPluginVersion())
 	host := &fixtureHost{values: map[string][]byte{}}
 	id := p.Broker.NextId()
 	go p.Broker.AcceptAndServe(id, func(opts []grpc.ServerOption) *grpc.Server {
@@ -186,6 +188,10 @@ func run() error {
 	var initial map[string]any
 	if json.Unmarshal([]byte(health.StatusJson), &initial) != nil || initial["runtime_id"] == "" || initial["runtime_id"] == nil {
 		return fmt.Errorf("missing IQ runtime identity")
+	}
+	updateInfo, _ := initial["update_info"].(map[string]any)
+	if updateInfo["current_version"] != guard.Version {
+		return fmt.Errorf("about version mismatch: version=%v expected=%s", updateInfo["current_version"], guard.Version)
 	}
 	if value, _ := initial["last_job_id"].(string); value != "" {
 		return fmt.Errorf("config test unexpectedly launched IQ detection")

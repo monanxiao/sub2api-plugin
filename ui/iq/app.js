@@ -60,6 +60,11 @@
   let formBusy = true;
   let hostRunning = false;
   let runtimeReady = false;
+  let directorySubmitting = false;
+  let directoryRequest = null;
+  let directoryLoading = false;
+  let directoryRuntime = '';
+  let directoryReadAt = -Infinity;
   let clearingRecords = false;
   let manualSubmitting = false;
   let manualJobId = '';
@@ -77,7 +82,7 @@
   const recordPageSize = 20;
   const recordPages = { history: 1, quarantine: 1 };
   const recordItems = { history: [], quarantine: [] };
-  const recordLabels = { history: '巡检历史', quarantine: '停调度记录' };
+  const recordLabels = { history: '巡检历史', quarantine: '自动调度记录' };
   let activeRecordKind = 'history';
 
   function selectTab(tab, focus = false) {
@@ -90,6 +95,7 @@
         get(item.getAttribute('aria-controls')).hidden = !active;
       }
       get('settings').hidden = !panel.closest('#settings');
+      get('settings-actions').hidden = get('settings').hidden;
       if (panel.id !== 'panel-records') showClearRecordsConfirmation(false);
       get('configuration').scrollTop = 0;
     }
@@ -142,7 +148,7 @@
     if (open) {
       get('clear-records-question').textContent = activeRecordKind === 'history'
         ? '清空全部巡检历史？清空后无法撤销。'
-        : '清空全部停调度记录？插件将继续按原规则处理账号调度。';
+        : '清空全部自动调度记录？插件将继续按原规则处理账号调度。';
       recordMessage('');
       get('cancel-clear-records').focus();
     } else if (returnFocus) {
@@ -168,6 +174,12 @@
     element.className = `hint ${kind}`;
   }
 
+  function directoryMessage(message, kind = '') {
+    const element = get('directory-message');
+    element.textContent = text(message);
+    element.className = `hint ${kind}`;
+  }
+
   function manualMessage(message, kind = '') {
     const element = get('run-now-message');
     element.textContent = text(message);
@@ -180,12 +192,42 @@
     element.className = `hint ${kind}`;
   }
 
+  function markSettingsChanged() {
+    if (formBusy) return;
+    const message = get('settings-save-message');
+    message.textContent = '有未保存的修改。';
+    message.className = 'hint';
+  }
+
+  async function saveSettings() {
+    if (formBusy) return;
+    configMessage('');
+    const message = get('settings-save-message');
+    message.textContent = '正在保存…';
+    message.className = 'hint';
+    try {
+      const result = await panel.save();
+      message.textContent = text(result?.message);
+      message.className = `hint ${result?.ok ? 'success' : 'error'}`;
+      if (!get('settings').hidden) configMessage('');
+    } catch (error) {
+      message.textContent = text(error.message);
+      message.className = 'hint error';
+    }
+  }
+
+  function operationBusy() {
+    return formBusy || manualSubmitting || Boolean(manualJobId) || hostRunning || clearingRecords ||
+      directorySubmitting || Boolean(directoryRequest) || directoryLoading;
+  }
+
   function detectionBusy() {
-    return formBusy || !runtimeReady || manualSubmitting || Boolean(manualJobId) || hostRunning || clearingRecords;
+    return !runtimeReady || operationBusy();
   }
 
   function updateButtons() {
     const actionBusy = detectionBusy();
+    get('refresh-status').disabled = operationBusy();
     get('run-now-all').disabled = actionBusy || !targetAvailable(null);
     for (const button of get('detect-account-rows').querySelectorAll('button[data-account-id]')) {
       const id = Number(button.dataset.accountId);
@@ -201,6 +243,7 @@
   function setFormBusy(busy) {
     formBusy = busy;
     get('settings').disabled = busy;
+    get('save-settings').disabled = busy;
     updateButtons();
   }
 
@@ -221,15 +264,25 @@
       if (element.type === 'checkbox') element.checked = value;
       else element.value = value;
     }
+    const matchControl = row.querySelector('[data-field="match"]');
+    const updateAnswerLabel = () => {
+      row.querySelector('[data-answer-label]').textContent = matchControl.value === 'regex' ? '正则表达式' : '答案';
+    };
+    matchControl.addEventListener('change', updateAnswerLabel);
+    updateAnswerLabel();
     row.querySelector('[data-action="remove-question"]').addEventListener('click', () => {
       const target = row.nextElementSibling || row.previousElementSibling;
       row.remove();
       updateQuestionLegends();
+      markSettingsChanged();
       (target?.querySelector('[data-field="name"]') || get('add-question')).focus();
     });
     questions.append(row);
     updateQuestionLegends();
-    if (focus) row.querySelector('[data-field="name"]').focus();
+    if (focus) {
+      markSettingsChanged();
+      row.querySelector('[data-field="name"]').focus();
+    }
   }
 
   function updateScheduleControls() {
@@ -237,6 +290,10 @@
     get('interval-panel').hidden = mode !== 'interval';
     get('daily-panel').hidden = mode !== 'daily';
     get('cron-panel').hidden = mode !== 'cron';
+  }
+
+  function updateScheduleState() {
+    get('schedule-disabled').checked = !controls.enabled.checked;
   }
 
   function updateDailyTimes() {
@@ -265,24 +322,24 @@
       const neighbor = row.nextElementSibling || row.previousElementSibling;
       row.remove();
       updateDailyTimes();
+      markSettingsChanged();
       (neighbor?.querySelector('input') || get('add-daily-time')).focus();
     });
     row.append(time, remove);
     get('daily-times').append(row);
     updateDailyTimes();
-    if (focus) time.focus();
+    if (focus) {
+      markSettingsChanged();
+      time.focus();
+    }
   }
 
   function updateActionControls() {
     const enabled = controls.disable_on_failure.checked;
-    get('stop-options').hidden = !enabled;
-    get('stop-note').hidden = !enabled;
+    get('dispatch-disabled').checked = !enabled;
+    get('failure-mode').disabled = !enabled;
+    controls.consecutive_failures.disabled = !enabled;
     get('failure-count-panel').hidden = get('failure-mode').value !== 'consecutive';
-    const questionRule = controls.question_policy.value === 'all' ? '所有题目都答对才通过' : '至少答对一道题即可通过';
-    const errorRule = controls.request_error_policy.value === 'record'
-      ? '若请求异常使本轮结果无法确定，本轮不计失败并清零连续失败次数。'
-      : '请求异常按该题答错处理。';
-    get('rule-summary').textContent = `每轮都会检测全部题目。${questionRule}。${errorRule}`;
   }
 
   const accountStateLabels = {
@@ -393,14 +450,14 @@
     updateButtons();
   }
 
-  function updateDirectory(status, fallback = '') {
+  function updateDirectory(status, fallback = '', kind = '') {
     const rows = directoryRows(status);
     directoryAccounts = rows?.filter((account) => Number.isSafeInteger(account?.id) && account.id > 0) ?? null;
     eligibleAccountIds.clear();
     for (const account of directoryAccounts || []) {
       if (canDetectAccount(account)) eligibleAccountIds.add(account.id);
     }
-    get('directory-message').textContent = text(status?.directory_error || fallback);
+    directoryMessage(status?.directory_error || fallback, status?.directory_error ? 'error' : kind);
     renderAccountPage();
   }
 
@@ -410,7 +467,7 @@
     if (!Object.hasOwn(previous, 'schedule_mode') && Object.hasOwn(previous, 'schedule')) config.schedule_mode = 'cron';
     savedTimezone = config.timezone || defaults.timezone;
     for (const [key, element] of Object.entries(controls)) {
-      if (element.type === 'checkbox') element.checked = config[key] === true;
+      if (element.type === 'checkbox' || element.type === 'radio') element.checked = config[key] === true;
       else if (Array.isArray(config[key])) element.value = config[key].join(', ');
       else element.value = config[key] ?? '';
     }
@@ -423,7 +480,9 @@
     for (const question of config.questions || []) addQuestion(question);
     if (!questions.firstChild) addQuestion();
     updateScheduleControls();
+    updateScheduleState();
     updateActionControls();
+    get('settings-save-message').textContent = '';
     configMessage('');
   }
 
@@ -496,7 +555,10 @@
       const prompt = field('prompt').value.trim();
       const answer = field('answer').value.trim();
       if (!prompt) invalid(field('prompt'), `题目 ${index + 1} 缺少问题。`);
-      if (!answer) invalid(field('answer'), `题目 ${index + 1} 缺少标准答案。`);
+      if (!answer) {
+        const label = field('match').value === 'regex' ? '正则表达式' : '答案';
+        invalid(field('answer'), `题目 ${index + 1} 缺少${label}。`);
+      }
       return {
         name: field('name').value.trim() || `题目 ${index + 1}`,
         prompt,
@@ -618,7 +680,7 @@
     if (kind === 'history') {
       showTable('history', 9, renderHistory(pageItems), emptyMessage || '暂无巡检历史');
     } else {
-      showTable('quarantined', 3, renderQuarantined(pageItems), emptyMessage || '暂无停调度记录');
+      showTable('quarantined', 3, renderQuarantined(pageItems), emptyMessage || '暂无自动调度记录');
     }
     get(`${kind}-prev`).disabled = page === 1;
     get(`${kind}-next`).disabled = page === pageCount;
@@ -700,16 +762,13 @@
   function renderStatus(result, status) {
     if (!status) {
       runtimeMessage(result.message || '请在插件管理页启用插件并配置绑定。');
-      updateDirectory(null, '启用插件后会自动读取宿主账号目录。');
       if (!renderedStatusKey) {
         renderRecordPage('history', '暂无可显示的巡检历史');
-        renderRecordPage('quarantine', '暂无可显示的停调度记录');
+        renderRecordPage('quarantine', '暂无可显示的自动调度记录');
       }
       return;
     }
     runtimeMessage(status.last_error || '', status.last_error ? 'error' : '');
-
-    updateDirectory(status);
 
     const renderKey = `${savedTimezone}\n${result.status_json}`;
     if (renderKey === renderedStatusKey) return;
@@ -756,29 +815,91 @@
     updateButtons();
   }
 
+  function showDirectoryStatus(snapshot, readError = '') {
+    if (directorySubmitting) return;
+    const status = snapshot?.status;
+    const runtimeId = status?.runtime_id;
+    const refreshId = status?.directory_refresh_request_id;
+    const refreshState = status?.directory_refresh_status;
+    const refreshing = refreshState === 'running';
+    directoryLoading = refreshing;
+
+    if (directoryRequest) {
+      const operation = directoryRequest;
+      const changedRuntime = runtimeId && runtimeId !== operation.runtimeId;
+      if (changedRuntime) {
+        directoryRequest = null;
+        updateDirectory(null, '插件运行实例已变化，请重新刷新。', 'error');
+        return;
+      }
+      if (healthyRuntime(snapshot) && refreshId === operation.id) {
+        if (refreshing) {
+          operation.verifyUntil = Date.now() + 15000;
+          directoryMessage('正在重新读取宿主账号并确认模型…');
+          return;
+        }
+        if (refreshState === 'done' || refreshState === 'failed') {
+          directoryRequest = null;
+          if (refreshState === 'failed') {
+            updateDirectory(null, status.directory_error || '刷新宿主账号失败，请重试。', 'error');
+            return;
+          }
+        }
+      }
+      if (directoryRequest) {
+        if (Date.now() >= operation.verifyUntil) {
+          directoryRequest = null;
+          updateDirectory(null, operation.submitError || '未能确认宿主账号已刷新，请重试。', 'error');
+        } else if (readError || operation.submitError) {
+          directoryMessage('正在重新核对刷新结果…');
+        }
+        return;
+      }
+    }
+
+    if (runtimeId && runtimeId !== directoryRuntime) {
+      directoryRuntime = runtimeId;
+      directoryReadAt = -Infinity;
+    }
+    if (refreshing) {
+      directoryMessage('正在重新读取宿主账号并确认模型…');
+      return;
+    }
+    if (!status) {
+      updateDirectory(null, readError || '启用插件后会自动读取宿主账号目录。', readError ? 'error' : '');
+      return;
+    }
+    const readAt = Date.parse(status.directory_last_read);
+    if (Number.isFinite(readAt)) {
+      if (readAt < directoryReadAt) return;
+      directoryReadAt = readAt;
+    }
+    updateDirectory(status, refreshState === 'done' ? '宿主账号已刷新。' : '', refreshState === 'done' ? 'success' : '');
+  }
+
   function schedulePoll() {
     clearTimeout(pollTimer);
     if (stopped) return;
-    const interval = manualSubmitting || manualJobId || hostRunning ? 2000 : 10000;
-    pollTimer = setTimeout(() => void refreshStatus(), interval);
+    const active = manualSubmitting || manualJobId || hostRunning || directorySubmitting || directoryRequest || directoryLoading;
+    pollTimer = setTimeout(() => void refreshStatus(), active ? 2000 : 10000);
   }
 
   function refreshStatus() {
     if (stopped) return Promise.resolve(null);
     if (statusRequest) return statusRequest;
-    get('refresh-status').disabled = true;
     statusRequest = request('plugin.status').then(({ result }) => {
       if (stopped) return null;
       if (!result || typeof result !== 'object') throw new Error('宿主未返回插件状态。');
       const status = parseStatus(result.status_json);
       renderStatus(result, status);
       const snapshot = { result, status };
+      showDirectoryStatus(snapshot);
       trackManualJob(snapshot);
       return snapshot;
     }).catch((error) => {
       if (!stopped) {
         runtimeMessage(error.message, 'error');
-        updateDirectory(null, '暂时无法读取宿主账号目录。');
+        showDirectoryStatus(null, '暂时无法读取宿主账号目录。');
         hostRunning = false;
         runtimeReady = false;
         if (manualJobId) manualMessage('暂时无法核对检测状态，正在重新读取。', 'error');
@@ -787,7 +908,6 @@
       return null;
     }).finally(() => {
       statusRequest = null;
-      if (!stopped) get('refresh-status').disabled = false;
       schedulePoll();
     });
     return statusRequest;
@@ -806,6 +926,45 @@
   function newCommandId() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)),
       (byte) => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function requestDirectoryRefresh() {
+    if (stopped || operationBusy()) return;
+    directorySubmitting = true;
+    directoryMessage('正在重新读取宿主账号并确认模型…');
+    updateButtons();
+    try {
+      await statusRequest;
+      if (stopped) return;
+      const snapshot = await refreshStatus();
+      if (stopped) return;
+      if (!healthyRuntime(snapshot) || typeof snapshot.status.runtime_id !== 'string' || !snapshot.status.runtime_id) {
+        throw new Error('插件尚未就绪，请启用插件并配置绑定后重试。');
+      }
+      const { runtime_id: runtimeId } = snapshot.status;
+      if (snapshot.status.running || snapshot.status.directory_refresh_status === 'running') {
+        throw new Error('插件已有任务正在运行，请稍后刷新。');
+      }
+      const id = newCommandId();
+      directoryRequest = { id, runtimeId, verifyUntil: 0, submitError: '' };
+      try {
+        await request('iq.refresh', { refresh_request_id: id, refresh_runtime_id: runtimeId }, 31000);
+      } catch (error) {
+        directoryRequest.submitError = error.message;
+      }
+      // Drain any status read that started before the command returned.
+      await statusRequest;
+      directoryRequest.verifyUntil = Date.now() + 15000;
+    } catch (error) {
+      directoryRequest = null;
+      if (!stopped) updateDirectory(null, error.message, 'error');
+    } finally {
+      directorySubmitting = false;
+      if (!stopped) {
+        updateButtons();
+        if (directoryRequest) await refreshStatus();
+      }
+    }
   }
 
   async function runNow(accountId = null) {
@@ -929,12 +1088,12 @@
     configMessage('配置页需要通过 Sub2API 的插件管理打开。');
     get('refresh-status').disabled = true;
     renderRecordPage('history', '暂无可显示的巡检历史');
-    renderRecordPage('quarantine', '暂无可显示的停调度记录');
+    renderRecordPage('quarantine', '暂无可显示的自动调度记录');
     return;
   }
 
   window.addEventListener('pagehide', cleanup, { once: true });
-  get('refresh-status').addEventListener('click', refreshStatus);
+  get('refresh-status').addEventListener('click', () => void requestDirectoryRefresh());
   get('run-now-all').addEventListener('click', () => void runNow());
   get('account-prev').addEventListener('click', () => renderAccountPage(accountPage - 1));
   get('account-next').addEventListener('click', () => renderAccountPage(accountPage + 1));
@@ -958,11 +1117,20 @@
     if (event.key === 'Escape') showClearRecordsConfirmation(false, true);
   });
   get('add-question').addEventListener('click', () => addQuestion({}, true));
+  get('save-settings').addEventListener('click', () => void saveSettings());
+  get('settings').addEventListener('input', markSettingsChanged);
+  get('settings').addEventListener('change', markSettingsChanged);
   controls.schedule_mode.addEventListener('change', updateScheduleControls);
+  get('schedule-status').addEventListener('change', () => {
+    if (formBusy) return;
+    updateScheduleState();
+  });
   get('add-daily-time').addEventListener('click', () => addDailyTime('', true));
-  for (const input of [controls.question_policy, controls.request_error_policy, controls.disable_on_failure, get('failure-mode')]) {
-    input.addEventListener('change', updateActionControls);
-  }
+  get('dispatch-status').addEventListener('change', () => {
+    if (formBusy) return;
+    updateActionControls();
+  });
+  get('failure-mode').addEventListener('change', updateActionControls);
   panel.registerDraft({
     read: readDraft,
     apply: applyForm,

@@ -27,7 +27,7 @@ const accountRows = [
 ].map((account) => ({ platform: 'openai', account_type: 'oauth', status: 'active', schedulable: true,
   check_state: 'unchecked', check_state_label: '未检测', ...account }));
 
-async function testAccountTable(browser, origin, errors, { collectBrowserErrors, savedConfig, screenshot }) {
+async function testAccountTable(browser, origin, errors, { collectBrowserErrors, savedConfig, screenshot, desktopOnly = false }) {
   const page = await browser.newPage({ viewport: { width: 1100, height: 750 } });
   page.setDefaultTimeout(7000);
   collectBrowserErrors(page, errors);
@@ -85,17 +85,19 @@ async function testAccountTable(browser, origin, errors, { collectBrowserErrors,
       'Refresh and all-account detection should be above the table on the left');
     await screenshot(page, 'detect-accounts-desktop.png');
 
-    await page.setViewportSize({ width: 390, height: 750 });
-    const tableRegion = panel.getByRole('region', { name: '宿主目录账号', exact: true });
-    assert.equal(await tableRegion.evaluate((region) => {
-      const bounds = region.getBoundingClientRect();
-      region.scrollLeft = region.scrollWidth;
-      const action = region.querySelector('button').getBoundingClientRect();
-      region.scrollLeft = 0;
-      return bounds.right <= window.innerWidth + 1 && action.left >= bounds.left - 1 && action.right <= bounds.right + 1;
-    }), true, 'Mobile account table and its action column must fit or scroll within the viewport');
-    await screenshot(page, 'detect-accounts-mobile.png');
-    await page.setViewportSize({ width: 1100, height: 750 });
+    if (!desktopOnly) {
+      await page.setViewportSize({ width: 390, height: 750 });
+      const tableRegion = panel.getByRole('region', { name: '宿主目录账号', exact: true });
+      assert.equal(await tableRegion.evaluate((region) => {
+        const bounds = region.getBoundingClientRect();
+        region.scrollLeft = region.scrollWidth;
+        const action = region.querySelector('button').getBoundingClientRect();
+        region.scrollLeft = 0;
+        return bounds.right <= window.innerWidth + 1 && action.left >= bounds.left - 1 && action.right <= bounds.right + 1;
+      }), true, 'Mobile account table and its action column must fit or scroll within the viewport');
+      await screenshot(page, 'detect-accounts-mobile.png');
+      await page.setViewportSize({ width: 1100, height: 750 });
+    }
 
     await page.evaluate(() => { window.holdManual = true; });
     await single.click();
@@ -111,7 +113,6 @@ async function testAccountTable(browser, origin, errors, { collectBrowserErrors,
       window.statusResponse.running = false;
       window.statusResponse.manual_jobs[0].status = 'done';
     });
-    await refresh.click();
     await panel.locator('#run-now-all:enabled').waitFor();
     assert.equal(await panel.locator('#run-now-message').textContent(), '');
     await runAll.click();
@@ -129,7 +130,7 @@ async function testAccountTable(browser, origin, errors, { collectBrowserErrors,
     await panel.locator('#run-now-all:disabled').waitFor();
     assert.equal(await rowButtons.count(), 2);
     assert.equal(await body.locator('button:enabled').count(), 0);
-    assert.equal(await page.evaluate(() => window.saved.length), 2);
+    assert.equal(await page.evaluate(() => window.saved.length), 3);
 
     await page.evaluate((id) => {
       const account = window.statusResponse.account_rows.find((row) => row.id === id);
@@ -139,7 +140,7 @@ async function testAccountTable(browser, origin, errors, { collectBrowserErrors,
     await panel.locator('#run-now-all:enabled').waitFor();
     assert.equal(await modelPending.isEnabled(), true);
     await modelPending.click();
-    const recovered = await savedConfig(page, 3);
+    const recovered = await savedConfig(page, 5);
     assert.deepEqual(recovered.manual_account_ids, [modelPendingId]);
     await panel.locator('#run-now-all:enabled').waitFor();
 
@@ -154,7 +155,7 @@ async function testAccountTable(browser, origin, errors, { collectBrowserErrors,
   }
 }
 
-async function testAccountPagination(browser, origin, errors, { collectBrowserErrors, savedConfig, screenshot }) {
+async function testAccountPagination(browser, origin, errors, { collectBrowserErrors, savedConfig, screenshot, desktopOnly = false }) {
   const page = await browser.newPage({ viewport: { width: 1100, height: 750 } });
   page.setDefaultTimeout(7000);
   collectBrowserErrors(page, errors);
@@ -197,7 +198,7 @@ async function testAccountPagination(browser, origin, errors, { collectBrowserEr
     assert.equal(await runAll.isEnabled(), true, 'An eligible account on page two must enable all-account detection');
 
     await runAll.click();
-    const all = await savedConfig(page, 1);
+    const all = await savedConfig(page, 2);
     assert.deepEqual(all.manual_account_ids, []);
     await panel.locator('#run-now-all:enabled').waitFor();
     assert.equal(await panel.locator('#run-now-message').textContent(), '');
@@ -213,7 +214,7 @@ async function testAccountPagination(browser, origin, errors, { collectBrowserEr
     await screenshot(page, 'detect-pagination-desktop.png');
 
     await accountButton(20).click();
-    const single = await savedConfig(page, 2);
+    const single = await savedConfig(page, 3);
     assert.deepEqual(single.manual_account_ids, [120]);
     await panel.locator('#run-now-all:enabled').waitFor();
     assert.equal(await accountButton(20).isEnabled(), true);
@@ -226,12 +227,14 @@ async function testAccountPagination(browser, origin, errors, { collectBrowserEr
     await body.getByRole('cell', { name: '降智', exact: true }).waitFor();
     assert.equal(await rowButtons.count(), 4, 'Refreshing an updated account must keep the active page');
 
-    await page.setViewportSize({ width: 390, height: 750 });
-    const [pageSizeBounds, nextBounds] = await Promise.all([pageSize.boundingBox(), next.boundingBox()]);
-    assert.ok(pageSizeBounds && nextBounds && pageSizeBounds.x >= 0 && nextBounds.x >= 0 &&
-      pageSizeBounds.x + pageSizeBounds.width <= 391 && nextBounds.x + nextBounds.width <= 391,
-    'Pagination controls should fit on a mobile viewport');
-    await screenshot(page, 'detect-pagination-mobile.png');
+    if (!desktopOnly) {
+      await page.setViewportSize({ width: 390, height: 750 });
+      const [pageSizeBounds, nextBounds] = await Promise.all([pageSize.boundingBox(), next.boundingBox()]);
+      assert.ok(pageSizeBounds && nextBounds && pageSizeBounds.x >= 0 && nextBounds.x >= 0 &&
+        pageSizeBounds.x + pageSizeBounds.width <= 391 && nextBounds.x + nextBounds.width <= 391,
+      'Pagination controls should fit on a mobile viewport');
+      await screenshot(page, 'detect-pagination-mobile.png');
+    }
 
     const pageSizes = await pageSize.locator('option').evaluateAll((options) => options.map((option) => option.value));
     assert.deepEqual(pageSizes, ['20', '50', '100']);

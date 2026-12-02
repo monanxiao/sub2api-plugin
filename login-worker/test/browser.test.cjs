@@ -7,7 +7,7 @@ const { totp } = require("../lib/totp.cjs");
 const { validateProxy } = require("../lib/proxy.cjs");
 const { startHTTPProxy } = require("./support/proxy-fixture.cjs");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
-test("real Chromium fixture completes email, password, TOTP, consent and callback", async () => {
+test("real Chromium fixture completes email, password, TOTP, consent and callback", async (t) => {
   const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
   const steps = [];
   const server = http.createServer((req, res) => {
@@ -66,55 +66,85 @@ test("real Chromium fixture completes email, password, TOTP, consent and callbac
       code_challenge_method: "S256",
       response_type: "code",
     }).forEach(([k, v]) => u.searchParams.set(k, v));
-    const result = await browserLogin(
-      chromium,
-      {
-        authorize_url: origin + "/oauth/authorize",
-        allowed_login_origins: [origin],
-        headless: true,
-        timeout_seconds: 20,
-        selectors: {
-          email: "input[type=email]",
-          password: "input[type=password]",
-          totp: "input[autocomplete=one-time-code]",
-        },
+    const config = {
+      authorize_url: origin + "/oauth/authorize",
+      allowed_login_origins: [origin],
+      headless: true,
+      timeout_seconds: 20,
+      selectors: {
+        email: "input[type=email]",
+        password: "input[type=password]",
+        totp: "input[autocomplete=one-time-code]",
       },
+    };
+    const login = {
+      email: "fixture@example.test",
+      password: "fixture-password",
+      totp_secret: secret,
+    };
+    const resolvedProxy = validateProxy(
       {
-        email: "fixture@example.test",
-        password: "fixture-password",
-        totp_secret: secret,
-        resolved_proxy: validateProxy(
-          {
-            id: 5,
-            host: "127.0.0.1",
-            port: proxy.port,
-            protocol: "http",
-            status: "active",
-            username: "fixture-proxy-user",
-            password: "fixture-proxy-password",
-          },
-          5,
-        ),
+        id: 5,
+        host: "127.0.0.1",
+        port: proxy.port,
+        protocol: "http",
+        status: "active",
+        username: "fixture-proxy-user",
+        password: "fixture-proxy-password",
       },
-      u.href,
+      5,
     );
-    assert.deepEqual(result, { code: "fixture-code", state: "fixture-state" });
-    assert.deepEqual(steps, ["email", "password", "totp", "consent"]);
-    for (const pathname of [
-      "/oauth/authorize",
-      "/password",
-      "/totp",
-      "/consent",
-      "/finish",
-    ])
-      assert.ok(
-        proxy.hits.some(
-          (x) =>
-            x.authenticated &&
-            new URL(x.url, "http://fixture").pathname === pathname,
-        ),
-        "missing proxied login request " + pathname,
+    const expectedSteps = ["email", "password", "totp", "consent"];
+    const expectedCallback = { code: "fixture-code", state: "fixture-state" };
+
+    await t.test("direct login with explicit null avoids the proxy", async () => {
+      const directChromium = {
+        launch: (options) => {
+          assert.equal(Object.hasOwn(options, "proxy"), false);
+          assert.ok(options.args.includes("--no-proxy-server"));
+          assert.equal(options.args.some((arg) => arg.startsWith("--proxy-bypass-list")), false);
+          return chromium.launch(options);
+        },
+      };
+      const result = await browserLogin(directChromium, config, { ...login, resolved_proxy: null }, u.href);
+      assert.deepEqual(result, expectedCallback);
+      assert.deepEqual(steps.splice(0), expectedSteps);
+      assert.deepEqual(proxy.hits, []);
+    });
+
+    await t.test("missing proxy resolution keeps the browser closed", async () => {
+      let launched = false;
+      const chromiumFixture = {
+        launch: () => { launched = true; },
+      };
+      await assert.rejects(
+        () => browserLogin(chromiumFixture, config, login, u.href),
+        (err) => err.code === "proxy_required",
       );
+      assert.equal(launched, false);
+      assert.deepEqual(steps, []);
+    });
+
+    await t.test("uses the configured authenticated proxy for every login step", async () => {
+      const result = await browserLogin(chromium, config, { ...login, resolved_proxy: resolvedProxy }, u.href);
+      assert.deepEqual(result, expectedCallback);
+      assert.deepEqual(steps, expectedSteps);
+      for (const pathname of [
+        "/oauth/authorize",
+        "/password",
+        "/totp",
+        "/consent",
+        "/finish",
+      ])
+        assert.ok(
+          proxy.hits.some(
+            (x) =>
+              x.authenticated &&
+              new URL(x.url, "http://fixture").pathname === pathname,
+          ),
+          "missing proxied login request " + pathname,
+        );
+    });
   } finally {
     await proxy.close();
     server.close();

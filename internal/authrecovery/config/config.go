@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"regexp"
 	"strings"
+	"time"
 )
 
 const RecoveryModeOAuthLogin = "oauth_login"
@@ -27,7 +29,42 @@ type Config struct {
 	LoginTimeoutSeconds int            `json:"login_timeout_seconds"`
 	LoginAccounts       []LoginAccount `json:"login_accounts,omitempty"`
 	ManagedRuntime      bool           `json:"managed_runtime"`
+	ActionCommand
 }
+
+// ActionCommand carries a single action addressed to the currently running plugin.
+type ActionCommand struct {
+	RequestID string `json:"action_request_id,omitempty"`
+	RuntimeID string `json:"action_runtime_id,omitempty"`
+	Email     string `json:"action_email,omitempty"`
+	Type      string `json:"action_type,omitempty"`
+}
+
+var actionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{7,95}$`)
+
+func (a *ActionCommand) validate() error {
+	if *a == (ActionCommand{}) {
+		return nil
+	}
+	a.Email = strings.ToLower(strings.TrimSpace(a.Email))
+	if !actionID.MatchString(a.RequestID) || !actionID.MatchString(a.RuntimeID) {
+		return errors.New("账号仓库操作的请求或运行实例无效")
+	}
+	if a.Type == "refresh" && a.Email == "" {
+		return nil
+	}
+	if len(a.Email) > 254 || strings.Count(a.Email, "@") != 1 || strings.ContainsAny(a.Email, " \t\r\n") ||
+		strings.HasPrefix(a.Email, "@") || strings.HasSuffix(a.Email, "@") {
+		return errors.New("账号仓库操作的请求、运行实例或账号格式无效")
+	}
+	switch a.Type {
+	case "login", "plan", "usage":
+		return nil
+	default:
+		return errors.New("账号仓库操作无效")
+	}
+}
+
 type LoginProxy struct {
 	Protocol string `json:"protocol"`
 	Host     string `json:"host"`
@@ -40,6 +77,7 @@ type LoginAccount struct {
 	Password   string     `json:"password"`
 	TOTPSecret string     `json:"totp_secret"`
 	Proxy      LoginProxy `json:"proxy"`
+	ImportedAt string     `json:"imported_at,omitempty"`
 }
 
 func Default() Config {
@@ -66,6 +104,9 @@ func Parse(raw []byte) (Config, error) {
 	}
 	if d.Decode(new(any)) != io.EOF {
 		return c, errors.New("配置包含多余数据")
+	}
+	if err := c.ActionCommand.validate(); err != nil {
+		return c, err
 	}
 	if c.IntervalSeconds < 15 || c.IntervalSeconds > 86400 {
 		return c, errors.New("巡检间隔应为 15–86400 秒")
@@ -137,14 +178,23 @@ func Parse(raw []byte) (Config, error) {
 		if err != nil || len(secret) < 10 {
 			return bad()
 		}
-		if a.Proxy.Protocol == "" {
-			a.Proxy.Protocol = "auto"
+		if a.Proxy != (LoginProxy{}) {
+			if a.Proxy.Protocol == "" {
+				a.Proxy.Protocol = "auto"
+			}
+			if a.Proxy.Protocol != "auto" && a.Proxy.Protocol != "http" && a.Proxy.Protocol != "https" && a.Proxy.Protocol != "socks5" && a.Proxy.Protocol != "socks5h" {
+				return bad()
+			}
+			if a.Proxy.Host == "" || strings.ContainsAny(a.Proxy.Host, " /\\\r\n\x00") || a.Proxy.Port < 1 || a.Proxy.Port > 65535 || a.Proxy.Username == "" || a.Proxy.Password == "" || strings.ContainsAny(a.Proxy.Username+a.Proxy.Password, "\r\n\x00") {
+				return bad()
+			}
 		}
-		if a.Proxy.Protocol != "auto" && a.Proxy.Protocol != "http" && a.Proxy.Protocol != "https" && a.Proxy.Protocol != "socks5" && a.Proxy.Protocol != "socks5h" {
-			return bad()
-		}
-		if a.Proxy.Host == "" || strings.ContainsAny(a.Proxy.Host, " /\\\r\n\x00") || a.Proxy.Port < 1 || a.Proxy.Port > 65535 || a.Proxy.Username == "" || a.Proxy.Password == "" || strings.ContainsAny(a.Proxy.Username+a.Proxy.Password, "\r\n\x00") {
-			return bad()
+		if a.ImportedAt != "" {
+			importedAt, err := time.Parse(time.RFC3339, a.ImportedAt)
+			if err != nil {
+				return c, fmt.Errorf("第 %d 个账号的导入时间格式无效", i+1)
+			}
+			a.ImportedAt = importedAt.UTC().Format(time.RFC3339Nano)
 		}
 		c.LoginAccounts[i] = a
 	}

@@ -82,6 +82,8 @@ func CheckModelAt(ctx context.Context, client *http.Client, endpoint string, ide
 	req.Header.Set("Version", version)
 	req.Header.Set("Authorization", "Bearer "+identity.GetToken())
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Cache-Control", "no-cache, no-store")
+	req.Header.Set("Pragma", "no-cache")
 	res, err := client.Do(req)
 	if err != nil {
 		return unknown("上游模型列表请求失败或超时")

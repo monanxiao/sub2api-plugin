@@ -4,7 +4,7 @@
 const fs = require("node:fs"),
   path = require("node:path");
 const { normalizeConfig } = require("./lib/config.cjs");
-const { createWorker } = require("./lib/worker.cjs");
+const { createWorker, newAccountAuthorizer } = require("./lib/worker.cjs");
 async function main() {
   const chunks = [];
   let bytes = 0;
@@ -72,9 +72,7 @@ async function main() {
     config.authorize_url = u.origin + "/oauth/authorize";
     config.allowed_login_origins = [u.origin];
   }
-  const { chromium } = require("playwright"),
-    { browserLogin } = require("./lib/browser.cjs"),
-    { validateProxy } = require("./lib/proxy.cjs");
+  const { chromium } = require("playwright");
   const admin = new Admin(config);
   const authorizationOptions = {
     onProfile: async (info) => {
@@ -83,37 +81,22 @@ async function main() {
       if (info.code && previous && codeStatus(info.code) === "unknown") return;
       profiles.set(profile(info));
     },
-    authorizeNew: async (login, proxy) => {
-      const resolved = validateProxy(proxy, proxy.id),
-        flow = await admin.generate(proxy.id);
-      const callback = await browserLogin(
-        chromium,
-        config,
-        { ...login, resolved_proxy: resolved },
-        flow.auth_url,
-      );
-      if (
-        validateProxy(await admin.getProxy(proxy.id), proxy.id).digest !==
-        resolved.digest
-      )
-        throw Error("proxy_changed");
-      return admin.exchange(flow.session_id, callback.code, callback.state);
-    },
+    authorizeNew: newAccountAuthorizer({ admin, config, chromium }),
   };
-  const imported = await provision(
-    { ...config, imported_accounts: input.imported_accounts },
-    admin,
-    authorizationOptions,
-  );
+  const imported =
+    input.manual_only === true
+      ? { accounts: [], errors: [] }
+      : await provision(config, admin, authorizationOptions);
   config.accounts = imported.accounts;
   // Keep the status endpoint alive even if every first login was rejected,
   // so explicit deactivation/ban results remain visible in the plugin UI.
-  const server = createWorker(config, { chromium });
+  const server = createWorker(config, { chromium, admin });
   const retryCodes = new Set([
     "proxy_unavailable",
     "admin_unavailable",
     "login_timeout",
     "proxy_or_browser_unavailable",
+    "direct_login_unavailable",
     "proxy_detection_failed",
   ]);
   let failedRows =

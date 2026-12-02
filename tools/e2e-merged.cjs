@@ -10,7 +10,10 @@ const root = path.resolve(__dirname, "..");
 const browsers = path.join(root, ".tools/browsers");
 const dir = fs.mkdtempSync(path.join(root, ".merged-e2e-"));
 const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-let origin, proxy, account, creates = 0, applies = 0, exchanges = 0;
+const direct = process.argv.includes("--direct");
+const proxyID = direct ? null : 5;
+const { version } = require("../manifest.source.json");
+let origin, proxy, account, creates = 0, applies = 0, exchanges = 0, proxyAPIRequests = 0;
 const steps = [];
 const server = http.createServer(async (req, res) => {
   try {
@@ -32,25 +35,32 @@ const server = http.createServer(async (req, res) => {
     const body = raw ? JSON.parse(raw) : null;
     const proxyDTO = () => ({id:5, protocol:"http", host:"127.0.0.1", port:proxy.port, status:"active", username:"fixture-proxy-user", password:"fixture-proxy-password"});
     if (req.method === "GET" && u.pathname === "/api/v1/admin/accounts") return ok({page:1, pages:1, total:account ? 1 : 0, items:account ? [account] : []});
-    if (req.method === "GET" && u.pathname === "/api/v1/admin/proxies/all") return ok([proxyDTO()]);
-    if (req.method === "GET" && u.pathname === "/api/v1/admin/proxies/5") return ok(proxyDTO());
+    if (u.pathname.startsWith("/api/v1/admin/proxies")) {
+      proxyAPIRequests++;
+      assert.ok(!direct, "direct login called a proxy management endpoint");
+      if (req.method === "GET" && u.pathname === "/api/v1/admin/proxies/all") return ok([proxyDTO()]);
+      if (req.method === "GET" && u.pathname === "/api/v1/admin/proxies/5") return ok(proxyDTO());
+    }
     if (req.method === "GET" && u.pathname === "/api/v1/admin/accounts/7") return ok(account);
     if (u.pathname.endsWith("/generate-auth-url")) {
-      assert.equal(body.proxy_id, 5);
+      if (direct) assert.equal(Object.hasOwn(body, "proxy_id"), false);
+      else assert.equal(body.proxy_id, proxyID);
       const url = new URL(origin + "/oauth/authorize");
       Object.entries({client_id:"fixture-client",state:"fixture-state",redirect_uri:"http://localhost:1455/auth/callback",code_challenge:"fixture-challenge",code_challenge_method:"S256",response_type:"code"}).forEach(([k,v])=>url.searchParams.set(k,v));
       return ok({auth_url:url.href, session_id:"fixture-session"});
     }
     if (u.pathname.endsWith("/exchange-code")) {
       assert.equal(body.session_id, "fixture-session"); assert.equal(body.code,"fixture-code"); assert.equal(body.state,"fixture-state");
+      assert.equal(Object.hasOwn(body, "proxy_id"), false, "OAuth exchange must reuse the session's network settings");
       exchanges++;
       return ok({email:"new@example.test", access_token:"fixture-at", refresh_token:"fixture-rt", expires_at:2000000000,plan_type:"plus",subscription_expires_at:"2027-02-01T00:00:00Z"});
     }
     if (req.method === "POST" && u.pathname === "/api/v1/admin/accounts") {
       assert.equal(steps.length,4,"new account must be authorized before creation");
-      assert.equal(body.proxy_id,5); assert.equal(body.credentials.refresh_token,"fixture-rt");
+      assert.equal(body.proxy_id, proxyID);
+      assert.equal(body.credentials.refresh_token,"fixture-rt");
       creates++;
-      account={id:7,name:body.name,platform:"openai",type:"oauth",status:"active",schedulable:true,credentials:body.credentials,proxy_id:5};
+      account={id:7,name:body.name,platform:"openai",type:"oauth",status:"active",schedulable:true,credentials:body.credentials,proxy_id:proxyID};
       return ok(account);
     }
     if (req.method === "POST" && u.pathname === "/api/v1/admin/accounts/7/apply-oauth-credentials") {
@@ -75,12 +85,24 @@ function run(driver, binary, config, status, env, extraArgs = []) {
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   origin=`http://127.0.0.1:${server.address().port}`;
   proxy=await startHTTPProxy({targetOrigin:origin,username:"fixture-proxy-user",password:"fixture-proxy-password"});
-  const binary=path.join(root,"runtimes/windows-amd64/iqguard.exe");
+  const binary=process.env.MERGED_E2E_BINARY || path.join(root,"runtimes/windows-amd64/iqguard.exe");
   const driver=process.env.MERGED_E2E_DRIVER || path.join(root,"runtimes/windows-amd64/e2e-host.exe");
   const config=path.join(dir,"config.json");
-  fs.writeFileSync(config,JSON.stringify({connection:{admin_base_url:origin,admin_api_key:"fixture-key",runner_hostname:"legacy-different-host"},enabled:false,disable_on_failure:false,auto_login:{enabled:true,managed_runtime:true,interval_seconds:15,login_accounts:[{email:"new@example.test",password:"fixture-password",totp_secret:seed,proxy:{protocol:"http",host:"127.0.0.1",port:proxy.port,username:"fixture-proxy-user",password:"fixture-proxy-password"}}]}}));
+  const loginAccount = { email: "new@example.test", password: "fixture-password", totp_secret: seed };
+  if (!direct) {
+    loginAccount.proxy = {
+      protocol: "http", host: "127.0.0.1", port: proxy.port,
+      username: "fixture-proxy-user", password: "fixture-proxy-password",
+    };
+  }
+  fs.writeFileSync(config, JSON.stringify({
+    connection: { admin_base_url: origin, admin_api_key: "fixture-key", runner_hostname: "legacy-different-host" },
+    enabled: false,
+    disable_on_failure: false,
+    auto_login: { enabled: true, managed_runtime: true, interval_seconds: 15, login_accounts: [loginAccount] },
+  }));
   try {
-    account={id:7,name:"existing platform account",platform:"openai",type:"oauth",status:"error",schedulable:true,error_message:"401 invalid_grant",credentials:{email:"new@example.test",access_token:"fixture-private-platform-token",plan_type:"plus"},proxy_id:5};
+    account={id:7,name:"existing platform account",platform:"openai",type:"oauth",status:"error",schedulable:true,error_message:"401 invalid_grant",credentials:{email:"new@example.test",access_token:"fixture-private-platform-token",plan_type:"plus"},proxy_id:proxyID};
     const directoryConfig=path.join(dir,"directory.json");
     const directoryStatus=path.join(dir,"directory-status.json");
     fs.writeFileSync(directoryConfig,JSON.stringify({connection:{admin_base_url:origin,admin_api_key:"fixture-key",runner_hostname:"legacy-different-host"},enabled:false,disable_on_failure:false,auto_login:{enabled:false,login_accounts:[]}}));
@@ -102,6 +124,7 @@ function run(driver, binary, config, status, env, extraArgs = []) {
       const env={...process.env,AUTHRECOVERY_TEST_NODE:process.execPath,AUTHRECOVERY_TEST_AUTH_ORIGIN:origin,AUTHRECOVERY_TEST_DATA:path.join(dir,scenario+"-runtime"),PLAYWRIGHT_BROWSERS_PATH:browsers};
       const output=await run(driver,binary,config,statusPath,env);
       assert.match(output,/MERGED SDK PASS/);
+      assert.ok(output.split(/\r?\n/u).includes(`RUNTIME VERSION PASS: ${version}`), "runtime version differs from the release manifest");
       for(const secret of [seed,"fixture-password","fixture-at","fixture-rt","fixture-proxy-password"]) assert.ok(!output.includes(secret),"secret present in driver output");
       const snapshot=JSON.parse(fs.readFileSync(statusPath,"utf8"));
       assert.equal(snapshot.enabled,false); assert.equal(snapshot.auto_login.enabled,true);
@@ -111,10 +134,19 @@ function run(driver, binary, config, status, env, extraArgs = []) {
       assert.notEqual(snapshot.auto_login.accounts[0].subscription_expires_at,snapshot.auto_login.accounts[0].token_expires_at);
       if(scenario==="recover") assert.ok(snapshot.auto_login.history.some(row=>row.account_id===7&&row.result==="recovered"));
       assert.equal(account.status,"active");
+      assert.equal(account.proxy_id, proxyID);
     }
     assert.equal(creates,1); assert.equal(applies,1); assert.equal(exchanges,2);
     assert.deepEqual(steps,["email","password","totp","consent","email","password","totp","consent"]);
-    for(const pathname of ["/oauth/authorize","/password","/totp","/consent","/callback"]) assert.ok(proxy.hits.filter(row=>row.authenticated&&new URL(row.url,"http://fixture").pathname===pathname).length>=2,"proxy bypass at "+pathname);
-    console.log("MERGED E2E PASS: platform directory before import with login disabled; real merged SDK + IQ task + managed proxy Chromium/TOTP OAuth; create new account and recover old account");
+    if (direct) {
+      assert.equal(proxyAPIRequests, 0, "direct login must not call any proxy management endpoints");
+      assert.deepEqual(proxy.hits, [], "direct login must not send browser requests to the proxy");
+    } else {
+      for (const pathname of ["/oauth/authorize", "/password", "/totp", "/consent", "/callback"]) {
+        assert.ok(proxy.hits.filter((row) => row.authenticated && new URL(row.url, "http://fixture").pathname === pathname).length >= 2,
+          "proxy bypass at " + pathname);
+      }
+    }
+    console.log(`MERGED E2E PASS: v${version}, platform directory with login disabled, SDK/IQ task, and Chromium/TOTP OAuth ${direct ? "direct" : "proxied"} creation and recovery`);
   } finally { await proxy.close(); server.close(); fs.rmSync(dir,{recursive:true,force:true}); }
 })().catch(error=>{console.error(error);server.close();process.exitCode=1;});

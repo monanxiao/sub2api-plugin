@@ -82,15 +82,18 @@ test("selects the bound proxy or a matching configured proxy ID", () => {
   );
 });
 
-test("selects an explicit proxy ID for an unbound account and rejects missing or legacy settings", () => {
+test("selects direct login when neither the account nor the worker specifies a proxy ID", () => {
+  assert.equal(proxySelection({}, {}), null);
+  assert.equal(proxySelection({ proxy_id: null }, { proxy_id: null }), null);
   assert.equal(proxySelection({}, { proxy_id: FIXTURE_ID }), FIXTURE_ID);
-  assert.throws(() => proxySelection({}, {}), failure("proxy_required"));
+  assert.throws(() => proxySelection({}, { proxy_id: 0 }), failure("proxy_invalid"));
+});
+
+test("rejects legacy standalone proxy settings for bound and unbound accounts", () => {
+  const legacy = { proxy: { server: "http://fixture.test" } };
+  assert.throws(() => proxySelection({}, legacy), failure("proxy_legacy_config"));
   assert.throws(
-    () =>
-      proxySelection(
-        { proxy_id: FIXTURE_ID },
-        { proxy: { server: "http://fixture.test" } },
-      ),
+    () => proxySelection({ proxy_id: FIXTURE_ID }, legacy),
     failure("proxy_legacy_config"),
   );
 });

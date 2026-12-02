@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "local.iq-guard",
   "name": "gpt工具包",
-  "version": "0.3.12",
+  "version": "0.3.20",
   "description": "支持智商检测、掉线巡检及本地 2FA 验证码生成。",
   "requires": {
     "sub2api": ">=0.2.26 <0.3.0",

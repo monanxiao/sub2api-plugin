@@ -33,9 +33,8 @@ func sameClearConfig(a, b config.Config) bool {
 	for _, c := range []*config.Config{&a, &b} {
 		c.ManualRequestID, c.ManualRuntimeID = "", ""
 		c.ClearRecordsRequestID, c.ClearRecordsRuntimeID, c.ClearRecordsKind = "", "", ""
-		if len(c.ManualAccountIDs) == 0 {
-			c.ManualAccountIDs = nil
-		}
+		c.RefreshRequestID, c.RefreshRuntimeID = "", ""
+		c.ManualAccountIDs = nil
 	}
 	return reflect.DeepEqual(a, b)
 }

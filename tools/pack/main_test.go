@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"iqguard/internal/guard"
 )
 
 type packFixture struct {
@@ -90,7 +92,7 @@ func TestCombinedPackageKeepsIQGuardIdentityAndSignsAllAssets(t *testing.T) {
 	f.write(t, "runtimes/windows-amd64/iqguard.exe", []byte("development binary"))
 	f.write(t, "login-worker/config.json", []byte("local config fixture"))
 	t.Chdir(f.root)
-	f.output = filepath.Join(f.root, "releases", "iq-guard-0.3.12.s2plugin")
+	f.output = filepath.Join(f.root, "releases", "iq-guard-"+guard.Version+".s2plugin")
 	if err := run([]string{"-key", f.key}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +109,7 @@ func TestCombinedPackageKeepsIQGuardIdentityAndSignsAllAssets(t *testing.T) {
 	if err := json.Unmarshal(files[manifestName], &manifest); err != nil {
 		t.Fatal(err)
 	}
-	if manifest.ID != "local.iq-guard" || manifest.Version != "0.3.12" || len(manifest.Requires.Tested) != 0 {
+	if manifest.ID != "local.iq-guard" || manifest.Version != guard.Version || len(manifest.Requires.Tested) != 0 {
 		t.Fatalf("incorrect release identity: %+v", manifest)
 	}
 	if got := manifest.Capabilities; len(got) != 1 || got[0]["id"] != "openai.oauth.outbound_transport.v1" || got[0]["platform"] != "openai" || got[0]["account_type"] != "oauth" {

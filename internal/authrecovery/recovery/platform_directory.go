@@ -64,6 +64,8 @@ type platformAccountData struct {
 		Plan               json.RawMessage `json:"plan_type"`
 		SubscriptionExpiry json.RawMessage `json:"subscription_expires_at"`
 		TokenExpiry        json.RawMessage `json:"expires_at"`
+		ChatGPTAccountID   json.RawMessage `json:"chatgpt_account_id"`
+		ChatGPTUserID      json.RawMessage `json:"chatgpt_user_id"`
 	} `json:"credentials"`
 	Extra struct {
 		Email json.RawMessage `json:"email"`
@@ -153,6 +155,8 @@ func readPlatformPage(ctx context.Context, client *http.Client, c config.Config,
 	}
 	request.Header.Set("X-API-Key", c.AdminAPIKey)
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Cache-Control", "no-cache, no-store")
+	request.Header.Set("Pragma", "no-cache")
 	response, err := client.Do(request)
 	if err != nil {
 		return result, errors.New("读取宿主账号列表失败，请检查管理地址与连接")

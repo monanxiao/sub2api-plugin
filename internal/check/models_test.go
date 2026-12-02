@@ -25,6 +25,9 @@ func TestCheckModelUsesAccountCatalog(t *testing.T) {
 		if r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
 			t.Errorf("models request should fetch a complete catalog")
 		}
+		if r.Header.Get("Cache-Control") != "no-cache, no-store" || r.Header.Get("Pragma") != "no-cache" {
+			t.Error("models request should request a fresh upstream catalog")
+		}
 		switch r.Header.Get("Chatgpt-Account-Id") {
 		case "fixture-enabled":
 			if r.Header.Get("Authorization") != "Bearer fixture-enabled-token" {

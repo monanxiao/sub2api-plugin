@@ -62,6 +62,32 @@ function indexAccounts(rows) {
   return index;
 }
 
+async function findAccount(admin, email) {
+  const key = emailKey(email);
+  const byEmail = indexAccounts(await loadAccounts(admin));
+  const matches = [...(byEmail.get(key)?.values() ?? [])];
+  if (matches.length > 1 || matches[0]?.ambiguous)
+    throw new Failure("import_ambiguous_account");
+  if (!matches.length) return null;
+  const id = matches[0].account.id;
+  const account = await admin.get(id);
+  if (!matchesAccount(account, id, key)) throw new Failure("account_changed");
+  return account;
+}
+
+function matchesAccount(account, id, email) {
+  const emails = accountEmails(account);
+  return (
+    account?.id === id &&
+    account.platform === "openai" &&
+    account.type === "oauth" &&
+    !account.parent_account_id &&
+    !account.is_shadow &&
+    emails.size === 1 &&
+    emails.has(emailKey(email))
+  );
+}
+
 function canonicalProxy(proxy, allowAuto = false) {
   if (!proxy || typeof proxy !== "object") throw new Failure("proxy_invalid");
   let host = typeof proxy.host === "string" ? proxy.host.trim() : "";
@@ -103,6 +129,14 @@ function canonicalProxy(proxy, allowAuto = false) {
     throw new Failure("proxy_invalid");
   }
   return { protocol, host, port: proxy.port, username, password };
+}
+
+function importedProxy(value) {
+  if (value == null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Failure("proxy_invalid");
+  const empty = Object.entries(value).every(([key, entry]) =>
+    key === "port" ? entry === 0 : ["protocol", "host", "username", "password"].includes(key) && entry === "");
+  return empty ? null : canonicalProxy(value, true);
 }
 
 function sameProxy(left, right) {
@@ -178,7 +212,7 @@ function validateRow(row) {
     totp_secret: row.totp_secret,
     revision:
       typeof row.revision === "string" && row.revision ? row.revision : "1",
-    proxy: canonicalProxy(row.proxy, true),
+    proxy: importedProxy(row.proxy),
   };
 }
 
@@ -187,7 +221,12 @@ function validateRow(row) {
 async function provision(
   config,
   admin,
-  { authorizeNew, onProfile, detectProtocol = detectProxyProtocol } = {},
+  {
+    authorizeNew,
+    onProfile,
+    requireNew = false,
+    detectProtocol = detectProxyProtocol,
+  } = {},
 ) {
   const imported = config.imported_accounts ?? [];
   if (!Array.isArray(imported) || imported.length > 500) {
@@ -195,12 +234,8 @@ async function provision(
   }
   const result = { accounts: [], errors: [], pending: [] };
   if (!imported.length) return result;
-  const [hostAccounts, hostProxies] = await Promise.all([
-    loadAccounts(admin),
-    admin.listActiveProxies(),
-  ]);
-  if (!Array.isArray(hostProxies)) throw new Failure("proxy_directory_invalid");
-  const knownProxies = [...hostProxies];
+  const hostAccounts = await loadAccounts(admin);
+  let knownProxies;
   const byEmail = indexAccounts(hostAccounts);
   const seen = new Set();
   // Deduplicate protocol probes within this import without retaining raw
@@ -219,6 +254,8 @@ async function provision(
         throw new Failure("import_ambiguous_account");
       }
       let account = matches[0]?.account;
+      if (requireNew && account)
+        throw new Failure("import_account_created_concurrently");
       const { proxy: requestedProxy, ...privateLogin } = login;
       if (!account && !authorizeNew) {
         result.pending.push({
@@ -230,16 +267,7 @@ async function provision(
       }
       if (account) {
         const current = await admin.get(account.id);
-        const emails = accountEmails(current);
-        if (
-          current?.id !== account.id ||
-          current.platform !== "openai" ||
-          current.type !== "oauth" ||
-          current.parent_account_id ||
-          current.is_shadow === true ||
-          emails.size !== 1 ||
-          !emails.has(key)
-        ) {
+        if (!matchesAccount(current, account.id, key)) {
           throw new Failure("account_changed");
         }
         if (onProfile)
@@ -251,7 +279,7 @@ async function provision(
         account = current;
       }
       let effectiveProxy = requestedProxy;
-      if (requestedProxy.protocol === "auto") {
+      if (requestedProxy?.protocol === "auto") {
         const detectionKey = idempotencyKey(config, "protocol", requestedProxy);
         if (!detections.has(detectionKey)) {
           detections.set(
@@ -269,17 +297,23 @@ async function provision(
         }
         effectiveProxy = canonicalProxy({ ...requestedProxy, protocol });
       }
-      const proxy = await ensureProxy(
+      if (effectiveProxy && !knownProxies) {
+        const hostProxies = await admin.listActiveProxies();
+        if (!Array.isArray(hostProxies)) throw new Failure("proxy_directory_invalid");
+        knownProxies = [...hostProxies];
+      }
+      const proxy = effectiveProxy ? await ensureProxy(
         config,
         admin,
         knownProxies,
         effectiveProxy,
         account?.proxy_id,
-      );
+      ) : null;
+      const proxyID = proxy?.id ?? null;
       if (account) {
-        if (account.proxy_id !== proxy.id) {
-          const updated = await admin.setAccountProxy(account.id, proxy.id);
-          if (updated?.id !== account.id || updated.proxy_id !== proxy.id) {
+        if ((account.proxy_id ?? null) !== proxyID) {
+          const updated = await admin.setAccountProxy(account.id, proxyID);
+          if (!matchesAccount(updated, account.id, key) || (updated.proxy_id ?? null) !== proxyID) {
             throw new Failure("proxy_binding_unverified");
           }
         }
@@ -294,16 +328,14 @@ async function provision(
         const oauthCredentials = credentials(tokens);
         account = await admin.createOpenAIOAuthAccount(
           login.email,
-          proxy.id,
+          proxyID,
           oauthCredentials,
           idempotencyKey(config, "account", key),
         );
         if (
           !validID(account?.id) ||
-          account.platform !== "openai" ||
-          account.type !== "oauth" ||
-          account.proxy_id !== proxy.id ||
-          !accountEmails(account).has(key)
+          (account.proxy_id ?? null) !== proxyID ||
+          !matchesAccount(account, account.id, key)
         ) {
           throw new Failure("import_account_unverified");
         }
@@ -322,7 +354,7 @@ async function provision(
       result.accounts.push({
         ...privateLogin,
         account_id: account.id,
-        proxy_id: proxy.id,
+        proxy_id: proxyID,
         revision,
       });
     } catch (err) {
@@ -342,4 +374,4 @@ async function provision(
   return result;
 }
 
-module.exports = { provision };
+module.exports = { provision, findAccount, matchesAccount, emailKey, importedProxy };

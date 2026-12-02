@@ -215,6 +215,7 @@ test("uses the expected host API paths and sends idempotency keys for creation",
   await admin.listActiveProxies();
   await admin.createProxy({}, "fixture-proxy-key");
   await admin.setAccountProxy(7, 3);
+  await admin.setAccountProxy(7, null);
   await admin.createOpenAIOAuthAccount(
     "fixture@example.test",
     3,
@@ -229,6 +230,7 @@ test("uses the expected host API paths and sends idempotency keys for creation",
     ["GET", "/api/v1/admin/proxies/all"],
     ["POST", "/api/v1/admin/proxies", {}, "fixture-proxy-key"],
     ["PUT", "/api/v1/admin/accounts/7", { proxy_id: 3 }],
+    ["PUT", "/api/v1/admin/accounts/7", { proxy_id: 0 }],
     [
       "POST",
       "/api/v1/admin/accounts",
@@ -254,6 +256,47 @@ test("stops the import when the host directory is incomplete", async () => {
     { code: "account_directory_invalid" },
   );
   assert.deepEqual(admin.writes, []);
+});
+
+test("imports proxy-free accounts directly without using the proxy directory", async () => {
+  for (const empty of [undefined, null, {}, { protocol: "", host: "", port: 0, username: "", password: "" }]) {
+    const imported = { ...row("direct@example.test"), proxy: empty };
+    const admin = host();
+    admin.listActiveProxies = async () => { throw Error("Proxy directory must not be called"); };
+    const output = await provision(config([imported]), admin, {
+      authorizeNew: async (login, selectedProxy) => {
+        assert.equal(selectedProxy, null);
+        return tokens(login.email);
+      },
+    });
+    assert.deepEqual(output.errors, []);
+    assert.equal(output.accounts[0].proxy_id, null);
+    assert.deepEqual(admin.writes, [["createOpenAIOAuthAccount", imported.email, null]]);
+  }
+});
+
+test("explicit direct import clears a previous proxy binding and preserves other account settings", async () => {
+  const subject = { ...account(7, "direct@example.test", 12), concurrency: 9, schedulable: false };
+  const admin = host([subject]);
+  admin.listActiveProxies = async () => { throw Error("Proxy directory must not be called"); };
+  const output = await provision(config([{ ...row(subject.credentials.email), proxy: null }]), admin);
+  assert.deepEqual(output.errors, []);
+  assert.deepEqual(admin.writes, [["setAccountProxy", 7, null]]);
+  assert.equal(subject.proxy_id, null);
+  assert.equal(subject.concurrency, 9);
+  assert.equal(subject.schedulable, false);
+  assert.equal(output.accounts[0].proxy_id, null);
+});
+
+test("partially configured proxies never become direct logins", async () => {
+  for (const incomplete of [{ protocol: "auto" }, { host: "192.0.2.7" }, { port: 8080 }, { username: "user" }]) {
+    const admin = host();
+    const output = await provision(config([{ ...row("invalid@example.test"), proxy: incomplete }]), admin, {
+      authorizeNew: () => { throw Error("Malformed proxies must not launch OAuth"); },
+    });
+    assert.deepEqual(output.errors, [{ line: 1, code: "proxy_invalid" }]);
+    assert.deepEqual(admin.writes, []);
+  }
 });
 
 test("auto protocol probes once per identical proxy and only stores detected protocol", async () => {

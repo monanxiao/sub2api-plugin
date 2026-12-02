@@ -12,11 +12,9 @@ function proxySelection(account, login) {
     throw new Failure("proxy_invalid");
   if (bound && override && bound !== override)
     throw new Failure("proxy_mismatch");
-  const id = bound || override;
-  if (!id) throw new Failure("proxy_required");
   // A standalone URL cannot be matched reliably to the proxy used by the host.
   if (login.proxy) throw new Failure("proxy_legacy_config");
-  return id;
+  return bound ?? override ?? null;
 }
 
 function validateProxy(data, id, now = Date.now()) {

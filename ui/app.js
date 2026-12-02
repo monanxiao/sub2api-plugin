@@ -27,8 +27,12 @@
     message: element('shared-message'),
   };
   const defaultAddress = 'http://127.0.0.1:8080';
-  const operationFields = ['manual_request_id', 'manual_runtime_id', 'clear_records_request_id',
-    'clear_records_runtime_id', 'clear_records_kind'];
+  const operationFields = ['manual_request_id', 'manual_runtime_id', 'manual_account_ids', 'clear_records_request_id',
+    'clear_records_runtime_id', 'clear_records_kind', 'refresh_request_id', 'refresh_runtime_id'];
+  const loginOperationFields = ['action_request_id', 'action_runtime_id', 'action_email', 'action_type'];
+  const releasePage = 'https://github.com/monanxiao/sub2api-plugin/releases/';
+  let aboutRequest = null;
+  let aboutLoaded = false;
   let counter = 0;
   let closed = false;
   let loaded = false;
@@ -68,11 +72,90 @@
     if (!entry || message.type !== `${entry.type}.result`) return;
     clearTimeout(entry.timer);
     pending.delete(message.request_id);
-    if (message.ok === true) entry.resolve(message);
+    if (message.ok === true) {
+      if (entry.type === 'plugin.status') {
+        try {
+          const status = JSON.parse(message.result?.status_json || '{}');
+          renderAboutVersion(status.update_info);
+        } catch {
+          // A malformed module status is handled by its requesting module.
+        }
+      }
+      entry.resolve(message);
+    }
     else {
       const reason = message.result?.message || message.error;
       entry.reject(new Error(typeof reason === 'string' ? reason : '宿主未能完成操作。'));
     }
+  }
+
+  function renderAboutVersion(info) {
+    const status = element('about-version-status');
+    const link = element('about-release-url');
+    if (!object(info) || typeof info.current_version !== 'string') {
+      if (!aboutLoaded) {
+        element('about-current-version').textContent = '未知';
+        status.textContent = '当前运行文件未提供版本更新信息。';
+      }
+      return;
+    }
+    aboutLoaded = true;
+    element('about-current-version').textContent = info.current_version;
+    element('about-release').hidden = info.has_update !== true;
+    status.hidden = false;
+    if (info.has_update === true) {
+      const url = typeof info.release_url === 'string' ? info.release_url : '';
+      link.href = url.startsWith(`${releasePage}tag/`) ? url : `${releasePage}latest`;
+      link.textContent = `有新版本 ${info.latest_version || ''}，点击查看`;
+      status.hidden = !info.error;
+      status.textContent = info.error ? '暂时无法检查更新，显示上次结果。' : '';
+    } else if (info.error) {
+      status.textContent = '暂时无法检查更新，请稍后重试。';
+    } else if (info.checking || !info.last_checked) {
+      status.textContent = '正在检查版本更新…';
+    } else if (info.latest_version) {
+      const current = info.current_version.replace(/^v/u, '');
+      const latest = String(info.latest_version).replace(/^v/u, '');
+      status.textContent = current === latest ? '已是 GitHub 最新发布版本' : `当前版本高于 GitHub 最新发布版本（${info.latest_version}）`;
+    } else {
+      status.textContent = '暂未发布正式版本';
+    }
+  }
+
+  function refreshAbout() {
+    if (!connected || aboutRequest || closed) return;
+    aboutRequest = ask('plugin.status').catch(() => {
+      if (!closed && !aboutLoaded) element('about-version-status').textContent = '暂时无法检查更新，请稍后重试。';
+    }).finally(() => { aboutRequest = null; });
+  }
+
+  for (const [linkID, buttonID, statusID] of [
+    ['about-project-url', 'about-copy-url', 'about-copy-status'],
+    ['about-release-url', 'about-copy-release-url', 'about-release-copy-status'],
+  ]) {
+    const link = element(linkID);
+    const button = element(buttonID);
+    link.addEventListener('click', (event) => {
+      if (connected) event.preventDefault();
+    });
+    button.addEventListener('click', () => {
+      const input = document.createElement('input');
+      input.value = link.href;
+      input.readOnly = true;
+      input.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.append(input);
+      let copied = false;
+      try {
+        input.focus();
+        input.select();
+        copied = document.execCommand('copy');
+      } catch { /* Report copy failures beside the button. */ }
+      finally {
+        input.remove();
+        button.focus();
+      }
+      element(statusID).textContent = copied ? '复制成功' : '复制失败，请手动复制链接。';
+    });
   }
 
   function connectionFrom(raw) {
@@ -140,6 +223,18 @@
   function clearOperations(iq) {
     for (const field of operationFields) delete iq[field];
     return iq;
+  }
+
+  function clearLoginOperations(login) {
+    for (const field of loginOperationFields) delete login[field];
+    return login;
+  }
+
+  function loginAccountSnapshot(account) {
+    if (!object(account)) return '';
+    const proxy = object(account.proxy) ? account.proxy : {};
+    return JSON.stringify([String(account.email || '').trim().toLowerCase(), account.password, account.totp_secret,
+      proxy.protocol || 'auto', proxy.host, proxy.port, proxy.username, proxy.password]);
   }
 
   function sharedMessage(value = '', kind = '') {
@@ -230,10 +325,10 @@
     try {
       connection = readConnection();
       iq = clearOperations(drafts.get('iq').read(connection));
-      login = drafts.get('login').read(connection);
+      login = clearLoginOperations(drafts.get('login').read(connection));
     } catch (error) {
       sharedMessage(error.message, 'error');
-      return;
+      return { ok: false, message: redact(error.message) };
     }
     setBusy(true);
     sharedMessage('正在保存配置…');
@@ -242,6 +337,7 @@
       if (closed) return;
       applyConfig(saved.config);
       sharedMessage('配置已保存。', 'success');
+      return { ok: true, message: '配置已保存。' };
     } catch (error) {
       if (closed) return;
       sharedMessage(error.message, 'error');
@@ -250,6 +346,7 @@
       else if (/管理地址|管理 API/u.test(error.message)) focusConnection(shared.address);
       else if (error.message.startsWith('智商检测：')) drafts.get('iq').revealError(error.message);
       else if (error.message.startsWith('掉线巡检：')) drafts.get('login').revealError(error.message);
+      return { ok: false, message: redact(error.message) };
     } finally {
       if (!closed) setBusy(false);
     }
@@ -283,6 +380,7 @@
   async function request(module, type, payload, timeout) {
     switch (type) {
       case 'iq.command':
+      case 'iq.refresh':
         if (module !== 'iq') throw new Error('不支持此配置页操作。');
         return serialize(async () => {
           const { config } = await ask('config.load');
@@ -291,8 +389,35 @@
             select(element('tab-config'));
             throw new Error('请先确认并保存共用连接。');
           }
-          return ask('config.save', { config: { ...clearOperations(saved.iq), ...payload,
-            auto_login: saved.login, connection: saved.connection } }, timeout);
+          const command = type === 'iq.refresh' ? { refresh_request_id: payload.refresh_request_id,
+            refresh_runtime_id: payload.refresh_runtime_id } : payload;
+          return ask('config.save', { config: { ...clearOperations(saved.iq), ...command,
+            auto_login: clearLoginOperations(saved.login), connection: saved.connection } }, timeout);
+        });
+      case 'login.command':
+      case 'login.refresh':
+        if (module !== 'login') throw new Error('不支持此配置页操作。');
+        return serialize(async () => {
+          const { config } = await ask('config.load');
+          const saved = splitConfig(config);
+          if (!saved.connection) {
+            select(element('tab-config'));
+            throw new Error('请先确认并保存共用连接。');
+          }
+          const refresh = type === 'login.refresh';
+          const accounts = Array.isArray(saved.login.login_accounts) ? saved.login.login_accounts.filter((account) =>
+            typeof account?.email === 'string' && account.email.trim().toLowerCase() === String(payload.action_email || '').trim().toLowerCase()) : [];
+          if ((!refresh && (accounts.length !== 1 || loginAccountSnapshot(accounts[0]) !== loginAccountSnapshot(payload.expected_account))) ||
+              JSON.stringify(connectionFrom(saved.connection)) !== JSON.stringify(storedConnection)) {
+            const error = new Error('账号资料或共用连接已变更，请重新加载页面后重试。');
+            error.commandRejected = true;
+            throw error;
+          }
+          const command = refresh ? { action_request_id: payload.action_request_id,
+            action_runtime_id: payload.action_runtime_id, action_type: 'refresh' } :
+            Object.fromEntries(loginOperationFields.map((name) => [name, payload[name]]));
+          return ask('config.save', { config: { ...clearOperations(saved.iq),
+            auto_login: { ...clearLoginOperations(saved.login), ...command }, connection: saved.connection } }, timeout);
         });
       case 'plugin.status': {
         const { result } = await ask(type, {}, timeout);
@@ -311,13 +436,14 @@
       document.getElementById(item.getAttribute('aria-controls')).hidden = !active;
     }
     if (focus) tab.focus();
+    if (tab.id === 'tab-about') refreshAbout();
   }
 
   for (const tab of tabs) {
     tab.addEventListener('click', () => select(tab));
-    if (tab.id === 'tab-config') continue;
     const panel = document.getElementById(tab.getAttribute('aria-controls'));
     const template = panel.querySelector('template');
+    if (!template) continue;
     const root = panel.attachShadow({ mode: 'open' });
     root.append(template.content);
     template.remove();
@@ -326,6 +452,7 @@
       root,
       connected,
       registerDraft: (draft) => drafts.set(module, draft),
+      save: saveConfig,
       activate: () => select(tab),
       focusKey: () => focusConnection(shared.key),
       hasSavedKey: () => Boolean(storedConnection.admin_api_key) && (!previousConnections || loaded && Boolean(shared.source.value)),
@@ -353,6 +480,8 @@
   });
 
   if (!connected) {
+    element('about-current-version').textContent = '未连接宿主';
+    element('about-version-status').textContent = '连接宿主后自动检查版本更新。';
     const message = document.getElementById('workspace-message');
     message.textContent = '请从 sub2api 插件管理页打开配置。';
     message.hidden = false;

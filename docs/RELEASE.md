@@ -1,5 +1,7 @@
 # 签名与版本使用说明
 
+当前本地打包版本为 `0.3.20`。仓库 `releases/` 目录提供 [签名安装包](../releases/iq-guard-0.3.20.s2plugin)、[发布者公钥配置](../releases/publisher-config.yaml) 和 [SHA-256 校验清单](../releases/CHECKSUMS.sha256)。本次打包尚未向 GitHub 发布或升级宿主。
+
 gpt工具包的 `.s2plugin` 安装包已签名。首次安装时，将以下发布者公钥配置复制到 sub2api 宿主实际生效的 `config.yaml`。Docker 容器默认路径是 `/app/data/config.yaml`。
 
 ```yaml
@@ -13,10 +15,10 @@ plugins:
 
 ## 安装插件
 
-1. 从所选版本的附件区下载 `.s2plugin`。[版本下载](https://github.com/monanxiao/sub2api-plugin/releases)
+1. 获取 [iq-guard-0.3.20.s2plugin](../releases/iq-guard-0.3.20.s2plugin)。已发布版本也可从 [GitHub 版本页](https://github.com/monanxiao/sub2api-plugin/releases) 获取，安装前核对文件版本。
 2. 配置公钥并重启后，在 sub2api「插件管理」上传 `.s2plugin`，启用插件及其 OpenAI OAuth 出站绑定。[安装与升级说明](MERGED-PLUGIN.md)
 
-构建、签名和版本发布由维护者完成。如需核对下载文件，可使用同版本的 `CHECKSUMS.sha256`。
+构建、签名和版本发布由维护者完成。如需核对下载文件，可使用同版本的 `CHECKSUMS.sha256`。[v0.3.20 验证记录](VERIFICATION-plugin-v0.3.20.md) 列出了安装包大小、SHA-256 和验证范围。
 
 ## 二次开发
 

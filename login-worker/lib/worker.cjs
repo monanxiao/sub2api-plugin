@@ -14,6 +14,13 @@ const {
 const { browserLogin } = require("./browser.cjs");
 const { proxySelection, validateProxy } = require("./proxy.cjs");
 const { profile, ProfileStore, codeStatus } = require("./profile.cjs");
+const {
+  provision,
+  findAccount,
+  matchesAccount,
+  emailKey,
+  importedProxy,
+} = require("./provision.cjs");
 function same(a, b) {
   const x = Buffer.from(a),
     y = Buffer.from(b);
@@ -31,12 +38,37 @@ function write(file, value) {
   }
   fs.renameSync(tmp, file);
 }
+function newAccountAuthorizer({ admin, config, chromium, loginBrowser = browserLogin }) {
+  return async (login, proxy) => {
+    const id = proxy?.id ?? null;
+    const resolved = proxy ? validateProxy(proxy, id) : null;
+    const flow = await admin.generate(id);
+    if (!flow.session_id || !flow.auth_url) throw new Failure("configuration");
+    const verifyProxy = async () => {
+      if (id === null) return;
+      const current = validateProxy(await admin.getProxy(id), id);
+      if (current.digest !== resolved.digest) throw new Failure("proxy_changed");
+    };
+    await verifyProxy();
+    const callback = await loginBrowser(
+      chromium,
+      config,
+      { ...login, resolved_proxy: resolved },
+      flow.auth_url,
+    );
+    await verifyProxy();
+    return admin.exchange(flow.session_id, callback.code, callback.state);
+  };
+}
+
 function createWorker(
   config,
   { chromium, admin = new Admin(config), loginBrowser = browserLogin } = {},
 ) {
   const jobs = new Map();
+  const warehouseJobs = new Map();
   const profiles = config.profile_store || new ProfileStore(config.state_dir);
+  const authorizeNew = newAccountAuthorizer({ admin, config, chromium, loginBrowser });
   let busy = false;
   fs.mkdirSync(config.state_dir, { recursive: true, mode: 0o700 });
   for (const name of fs.readdirSync(config.state_dir)) {
@@ -83,18 +115,20 @@ function createWorker(
       return { email, issue: "shadow_account" };
     return { email, login: { ...matches[0], account_id: account.id } };
   }
-  async function perform(j, login) {
+  async function perform(j, login, { manual = false } = {}) {
+    const record = manual ? () => {} : save;
+    const canLogin = manual
+      ? (account) =>
+          account.schedulable === true && ["active", "error"].includes(account.status)
+      : eligible;
     let applying = false;
     try {
       const before = await admin.get(j.account_id);
-      const sameLogin = (account) => {
-        const matched = resolveLogin(account);
-        return (
-          matched.login && matched.email === login.email.trim().toLowerCase()
-        );
-      };
+      const sameLogin = (account) =>
+        matchesAccount(account, j.account_id, login.email) &&
+        (manual || !!resolveLogin(account).login);
       if (!sameLogin(before)) throw new Failure("account_changed");
-      if (healthy(before)) {
+      if (!manual && healthy(before)) {
         if (!profiles.get(login.email))
           profiles.set(
             profile({ id: before.id, email: login.email, account: before }),
@@ -102,11 +136,10 @@ function createWorker(
         j.profile = profiles.get(login.email);
         j.ok = true;
         j.result = "recovered";
-        save(j);
+        record(j);
         return j;
       }
-      if (!eligible(before) || before.id !== j.account_id)
-        throw new Failure("account_changed");
+      if (!canLogin(before)) throw new Failure("account_changed");
       const declaredEmail = before.credentials?.email;
       if (
         declaredEmail &&
@@ -114,9 +147,10 @@ function createWorker(
       )
         throw new Failure("identity_mismatch");
       const proxyID = proxySelection(before, login);
-      let resolved;
+      if (login.proxy_id === null && before.proxy_id != null) throw new Failure("proxy_mismatch");
+      let resolved = null;
       try {
-        resolved = validateProxy(await admin.getProxy(proxyID), proxyID);
+        if (proxyID !== null) resolved = validateProxy(await admin.getProxy(proxyID), proxyID);
       } catch (e) {
         if (e instanceof Failure && e.code === "admin_auth") throw e;
         throw new Failure(
@@ -128,15 +162,16 @@ function createWorker(
         );
       }
       j.proxy_id = proxyID;
-      save(j);
+      record(j);
+      const verifyProxy = async () => {
+        if (proxyID === null) return;
+        if (validateProxy(await admin.getProxy(proxyID), proxyID).digest !== resolved.digest)
+          throw new Failure("proxy_changed");
+      };
       const flow = await admin.generate(proxyID);
       if (!flow.session_id || !flow.auth_url)
         throw new Failure("configuration");
-      if (
-        validateProxy(await admin.getProxy(proxyID), proxyID).digest !==
-        resolved.digest
-      )
-        throw new Failure("proxy_changed");
+      await verifyProxy();
       const callback = await loginBrowser(
         chromium,
         config,
@@ -147,14 +182,10 @@ function createWorker(
       if (
         !sameLogin(accountAfterLogin) ||
         (accountAfterLogin.proxy_id || null) !== (before.proxy_id || null) ||
-        !eligible(accountAfterLogin)
+        !canLogin(accountAfterLogin)
       )
         throw new Failure("account_changed");
-      if (
-        validateProxy(await admin.getProxy(proxyID), proxyID).digest !==
-        resolved.digest
-      )
-        throw new Failure("proxy_changed");
+      await verifyProxy();
       const tokens = await admin.exchange(
         flow.session_id,
         callback.code,
@@ -163,20 +194,12 @@ function createWorker(
         // OAuth session, rather than re-reading a mutable proxy configuration.
       );
       identity(before, login, tokens);
-      profiles.set(
-        profile({
-          id: before.id,
-          email: login.email,
-          tokens,
-          authenticated: true,
-        }),
-      );
       const current = await admin.get(j.account_id);
       if (
         !sameLogin(current) ||
         current.id !== before.id ||
         current.status !== before.status ||
-        !eligible(current) ||
+        !canLogin(current) ||
         current.error_message !== before.error_message ||
         current.temp_unschedulable_reason !==
           before.temp_unschedulable_reason ||
@@ -192,24 +215,32 @@ function createWorker(
         if (current.credentials?.[key] !== before.credentials?.[key])
           throw new Failure("account_changed");
       if (
+        manual &&
+        ["access_token", "refresh_token"].some(
+          (key) => current.credentials?.[key] !== before.credentials?.[key],
+        )
+      ) throw new Failure("account_changed");
+      if (
         JSON.stringify(current.credentials?.expires_at) !==
         JSON.stringify(before.credentials?.expires_at)
       )
         throw new Failure("account_changed");
-      const currentProxy = validateProxy(
-        await admin.getProxy(proxyID),
-        proxyID,
-      );
-      if (currentProxy.digest !== resolved.digest)
-        throw new Failure("proxy_changed");
+      await verifyProxy();
       j.stage = "applying";
-      save(j);
+      record(j);
       applying = true;
       await admin.apply(j.account_id, credentials(tokens));
       const final = await admin.get(j.account_id);
-      if (final.id !== j.account_id || !healthy(final))
+      if (
+        !sameLogin(final) ||
+        !healthy(final) ||
+        (final.proxy_id ?? null) !== (before.proxy_id ?? null)
+      )
         throw new Failure("outcome_unknown");
       identity(final, login, tokens);
+      profiles.set(
+        profile({ id: final.id, email: login.email, tokens, authenticated: true }),
+      );
       j.ok = true;
       j.result = "recovered";
       j.code = "";
@@ -241,9 +272,80 @@ function createWorker(
         j.profile = profiles.get(login.email);
       }
     }
-    save(j);
+    record(j);
     return j;
   }
+
+  async function warehouseLogin({ request_id, email }) {
+    const result = { ok: false, request_id, email };
+    const rawRows = config.imported_accounts;
+    const rows = rawRows ?? config.accounts;
+    if (!Array.isArray(rows)) return { ...result, code: "configuration" };
+    const matches = rows.filter((row) => emailKey(row?.email) === email);
+    if (matches.length !== 1) {
+      return {
+        ...result,
+        code: matches.length ? "identity_ambiguous" : "credentials_missing",
+      };
+    }
+    try {
+      const account = await findAccount(admin, email);
+      const row = matches[0];
+      if (account && row.account_id && row.account_id !== account.id)
+        throw new Failure("identity_mismatch");
+      if (account) {
+        const direct = rawRows && importedProxy(row.proxy) === null;
+        if (direct && account.proxy_id != null) {
+          if (!account.schedulable || !["active", "error"].includes(account.status))
+            throw new Failure("account_changed");
+          const updated = await admin.setAccountProxy(account.id, null);
+          if (!matchesAccount(updated, account.id, email) || updated.proxy_id != null)
+            throw new Failure("proxy_binding_unverified");
+        }
+        const login = { ...row, email, proxy: undefined, ...(direct ? { proxy_id: null } : {}) };
+        const verified = await perform({ account_id: account.id }, login, {
+          manual: true,
+        });
+        return {
+          ...result,
+          ok: verified.ok,
+          account_id: account.id,
+          code: verified.code,
+          profile: verified.profile,
+        };
+      }
+      if (!rawRows) throw new Failure("account_unavailable");
+      // Provision only the selected imported account and verify that the
+      // operation created it, even if the host directory changed in between.
+      const imported = await provision(
+        { ...config, imported_accounts: [row] },
+        admin,
+        {
+          authorizeNew,
+          requireNew: true,
+          onProfile: (info) => {
+            if (info.authenticated || codeStatus(info.code) !== "unknown")
+              profiles.set(profile(info));
+          },
+        },
+      );
+      const code = imported.errors[0]?.code;
+      if (code) {
+        const evidence = codeStatus(code) === "unknown" ? undefined : profiles.get(email);
+        return { ...result, code, profile: evidence };
+      }
+      const id = imported.accounts[0]?.account_id;
+      if (!id) throw new Failure("outcome_unknown");
+      return { ...result, ok: true, account_id: id, profile: profiles.get(email) };
+    } catch (e) {
+      const code = e instanceof Failure ? e.code : "login_failed";
+      return {
+        ...result,
+        code: code === "import_ambiguous_account" ? "identity_ambiguous" : code,
+      };
+    }
+  }
+
   const directoryAccount = (a) => {
     const matched = resolveLogin(a);
     return {
@@ -383,7 +485,10 @@ function createWorker(
           },
         );
       }
-      if (req.method !== "POST" || req.url !== "/v1/login")
+      if (
+        req.method !== "POST" ||
+        !["/v1/login", "/v1/warehouse-action"].includes(req.url)
+      )
         return respond(404, { ok: false, code: "not_found" });
       let raw = "";
       for await (const part of req) {
@@ -391,7 +496,46 @@ function createWorker(
         if (Buffer.byteLength(raw) > 8192)
           return respond(413, { ok: false, code: "invalid_request" });
       }
-      const input = JSON.parse(raw);
+      let input;
+      try {
+        input = JSON.parse(raw);
+      } catch {
+        return respond(400, { ok: false, code: "invalid_request" });
+      }
+      if (!input || typeof input !== "object" || Array.isArray(input))
+        return respond(400, { ok: false, code: "invalid_request" });
+      if (req.url === "/v1/warehouse-action") {
+        const email = emailKey(input.email);
+        if (
+          input.action !== "login" ||
+          typeof input.request_id !== "string" ||
+          !/^[a-f0-9]{32}$/.test(input.request_id) ||
+          email.length > 254 ||
+          !/^[^\s@]+@[^\s@]+$/u.test(email)
+        )
+          return respond(400, { ok: false, code: "invalid_request" });
+        const request = { request_id: input.request_id, email };
+        if (input.host_origin !== config.admin_base_url)
+          return respond(400, { ...request, ok: false, code: "configuration" });
+        const previous = warehouseJobs.get(request.request_id);
+        if (previous) {
+          if (previous.email !== email)
+            return respond(409, { ...request, ok: false, code: "identity_mismatch" });
+          return respond(200, previous);
+        }
+        if (busy || config.importing)
+          return respond(200, { ...request, ok: false, code: "login_busy" });
+        busy = true;
+        try {
+          const result = await warehouseLogin(request);
+          if (warehouseJobs.size >= 2000)
+            warehouseJobs.delete(warehouseJobs.keys().next().value);
+          warehouseJobs.set(request.request_id, result);
+          return respond(200, result);
+        } finally {
+          busy = false;
+        }
+      }
       if (
         !/^[a-f0-9]{32}$/.test(input.job_id) ||
         !Number.isSafeInteger(input.account_id) ||
@@ -465,4 +609,4 @@ function createWorker(
   server.isBusy = () => busy;
   return server;
 }
-module.exports = { createWorker };
+module.exports = { createWorker, newAccountAuthorizer };

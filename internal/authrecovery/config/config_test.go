@@ -81,3 +81,81 @@ func TestProxyAutoProtocolIsAcceptedWithoutRewritingExplicitProtocol(t *testing.
 		}
 	}
 }
+
+func TestLoginAccountProxyIsOptional(t *testing.T) {
+	const account = `{"email":"fixture@example.test","password":"fixture-password","totp_secret":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ","imported_at":"2026-12-02T13:20:00+08:00"`
+	for _, suffix := range []string{"", `,"proxy":null`, `,"proxy":{}`, `,"proxy":{"protocol":"","host":"","port":0,"username":"","password":""}`} {
+		raw := []byte(`{"enabled":true,"admin_api_key":"fixture-key","login_accounts":[` + account + suffix + `}]}`)
+		parsed, err := Parse(raw)
+		if err != nil {
+			t.Fatalf("parse account with optional proxy %q: %v", suffix, err)
+		}
+		if got := parsed.LoginAccounts[0]; got.Proxy != (LoginProxy{}) || got.ImportedAt != "2026-12-02T05:20:00Z" {
+			t.Fatal("expected a direct account with a normalized import time")
+		}
+		normalized, err := json.Marshal(parsed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := Parse(normalized)
+		if err != nil || reloaded.LoginAccounts[0].Proxy != (LoginProxy{}) {
+			t.Fatalf("direct account did not survive configuration round trip: %v", err)
+		}
+	}
+	for _, partial := range []string{`{"host":"192.0.2.7"}`, `{"port":443}`, `{"protocol":"socks5"}`, `{"username":"fixture-user"}`, `{"password":"fixture-proxy-password"}`} {
+		raw := []byte(`{"login_accounts":[` + account + `,"proxy":` + partial + `}]}`)
+		if _, err := Parse(raw); err == nil || !strings.Contains(err.Error(), "代理格式无效") {
+			t.Fatalf("expected an invalid proxy error for a partial proxy, got %v", err)
+		}
+	}
+}
+
+func TestLoginAccountImportTimeRoundTrip(t *testing.T) {
+	const account = `{"email":"fixture@example.test","password":"fixture-password","totp_secret":"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ","proxy":{"host":"192.0.2.7","port":443,"username":"fixture-user","password":"fixture-proxy-password"}}`
+	for _, tt := range []struct {
+		name, timestamp, want string
+		wantError             bool
+	}{
+		{name: "legacy"},
+		{name: "timezone and fractions", timestamp: "2026-12-02T13:20:00.123+08:00", want: "2026-12-02T05:20:00.123Z"},
+		{name: "invalid", timestamp: "2026-12-02 without timezone", wantError: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			row := account
+			if tt.timestamp != "" {
+				value, err := json.Marshal(tt.timestamp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				row = row[:len(row)-1] + `,"imported_at":` + string(value) + "}"
+			}
+			config, err := Parse([]byte(`{"login_accounts":[` + row + `]}`))
+			if tt.wantError {
+				if err == nil || !strings.Contains(err.Error(), "导入时间格式无效") {
+					t.Fatalf("expected invalid import timestamp, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := config.LoginAccounts[0].ImportedAt; got != tt.want {
+				t.Fatalf("import timestamp = %q, want %q", got, tt.want)
+			}
+			normalized, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == "" && strings.Contains(string(normalized), `"imported_at"`) {
+				t.Fatal("legacy account unexpectedly has an import timestamp")
+			}
+			reloaded, err := Parse(normalized)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := reloaded.LoginAccounts[0].ImportedAt; got != tt.want {
+				t.Fatalf("reloaded import timestamp = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

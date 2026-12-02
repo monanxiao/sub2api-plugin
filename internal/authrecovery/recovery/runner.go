@@ -39,18 +39,20 @@ type State struct {
 	Scope          string            `json:"scope"`
 	Mode           string            `json:"mode"`
 	Accounts       []AccountProfile  `json:"accounts,omitempty"`
+	AccountScope   string            `json:"account_scope,omitempty"`
 	LoginGapDigest string            `json:"login_gap_digest,omitempty"`
 }
 type AccountProfile struct {
-	ID                    int64  `json:"id"`
-	Email                 string `json:"email"`
-	PlanType              string `json:"plan_type"`
-	SubscriptionExpiresAt string `json:"subscription_expires_at"`
-	TokenExpiresAt        string `json:"token_expires_at"`
-	AccountStatus         string `json:"account_status"`
-	StatusSource          string `json:"status_source"`
-	CheckedAt             string `json:"checked_at"`
-	ProfileError          string `json:"profile_error"`
+	ID                    int64         `json:"id"`
+	Email                 string        `json:"email"`
+	PlanType              string        `json:"plan_type"`
+	SubscriptionExpiresAt string        `json:"subscription_expires_at"`
+	TokenExpiresAt        string        `json:"token_expires_at"`
+	AccountStatus         string        `json:"account_status"`
+	StatusSource          string        `json:"status_source"`
+	CheckedAt             string        `json:"checked_at"`
+	ProfileError          string        `json:"profile_error"`
+	Usage                 *AccountUsage `json:"usage,omitempty"`
 }
 type Store interface {
 	Load(context.Context) (State, error)
@@ -65,6 +67,14 @@ type Runner struct {
 func NewRunner(store Store) *Runner {
 	return &Runner{State: State{History: []Record{}, Attempts: map[int64]Attempt{}}, Store: store, Now: time.Now}
 }
+
+// ConnectionFingerprint identifies the configured host connection without persisting its API key.
+func ConnectionFingerprint(c config.Config) string {
+	encoded, _ := json.Marshal([2]string{c.AdminBaseURL, c.AdminAPIKey})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
 func (r *Runner) Load(ctx context.Context) error {
 	s, err := r.Store.Load(ctx)
 	if err != nil {
@@ -172,11 +182,19 @@ func (r *Runner) recordLoginGaps(gaps []Account) {
 func (r *Runner) Run(ctx context.Context, c config.Config) error {
 	a := NewLoginDirectory(c.LoginWorkerURL, c.LoginWorkerToken, c.AdminBaseURL, time.Duration(c.TimeoutSeconds)*time.Second)
 	defer a.Close()
+	accountScope := ConnectionFingerprint(c)
+	if r.State.AccountScope != accountScope {
+		r.State.Accounts = nil
+		r.State.AccountScope = accountScope
+	}
 	defer func() {
-		check, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if ctx.Err() != nil {
+			return
+		}
+		check, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		var profiles []AccountProfile
-		if a.get(check, "/v1/profiles", &profiles) == nil && len(profiles) <= 500 {
+		if a.get(check, "/v1/profiles", &profiles) == nil && len(profiles) <= 500 && check.Err() == nil {
 			r.State.Accounts = profiles
 			_ = r.save(check)
 		}

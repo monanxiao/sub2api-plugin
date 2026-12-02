@@ -4,8 +4,8 @@ const { test } = require("node:test");
 const { parseBatch, mergeAccounts } = require("../lib/import.cjs");
 
 const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-const line = (email, proxy) =>
-  `${email}----fixture----password----${seed}| ${proxy}`;
+const directLine = (email) => `${email}----fixture----password----${seed}`;
+const line = (email, proxy) => `${directLine(email)}| ${proxy}`;
 
 test("imports one account per line, retaining separators in the passwords", () => {
   const entries = parseBatch(
@@ -57,6 +57,33 @@ test("reads authenticated proxy URLs and keeps explicit ports, including HTTPS 4
   assert.equal(third.proxy.host, "2001:db8::5");
 });
 
+test("imports direct and proxied accounts together, with either blank proxy syntax", () => {
+  const [direct, proxied, blank] = parseBatch(
+    [
+      directLine("direct@example.test"),
+      line("proxied@example.test", "192.0.2.10:443:test:password"),
+      line("blank@example.test", "  "),
+    ].join("\r\n"),
+  );
+  assert.deepEqual(direct, {
+    email: "direct@example.test",
+    password: "fixture----password",
+    totp_secret: seed,
+  });
+  assert.deepEqual(blank, { ...direct, email: "blank@example.test" });
+  assert.deepEqual(proxied.proxy, {
+    protocol: "auto",
+    host: "192.0.2.10",
+    port: 443,
+    username: "test",
+    password: "password",
+  });
+  assert.throws(
+    () => parseBatch("first@example.test----fixture-password----123456"),
+    /第 1 行.*TOTP/u,
+  );
+});
+
 test("unprefixed proxy protocol is automatic and never guessed from port", () => {
   const [first, second] = parseBatch(
     [
@@ -76,6 +103,8 @@ test("unprefixed proxy protocol is automatic and never guessed from port", () =>
 test("reports physical line numbers with no credentials when validation fails", () => {
   for (const bad of [
     "fixture-secret",
+    "|",
+    "192.0.2.10:443:proxy-user:",
     "192.0.2.10:65536:proxy-user:fixture-secret",
     "192.0.2.999:1080:proxy-user:fixture-secret",
     "192.0.2.10:0:proxy-user:fixture-secret",

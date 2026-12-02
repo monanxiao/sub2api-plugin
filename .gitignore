@@ -1,5 +1,6 @@
 .private/
 .tools/
+/AGENTS.md
 **/node_modules/
 /runtimes/
 /.host-package-check-*/

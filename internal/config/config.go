@@ -40,6 +40,8 @@ type Config struct {
 	ClearRecordsRequestID string     `json:"clear_records_request_id,omitempty"`
 	ClearRecordsRuntimeID string     `json:"clear_records_runtime_id,omitempty"`
 	ClearRecordsKind      string     `json:"clear_records_kind,omitempty"`
+	RefreshRequestID      string     `json:"refresh_request_id,omitempty"`
+	RefreshRuntimeID      string     `json:"refresh_runtime_id,omitempty"`
 	Scope                 string     `json:"scope"`
 	QuestionPolicy        string     `json:"question_policy"`
 	RequestErrorPolicy    string     `json:"request_error_policy"`
@@ -105,6 +107,14 @@ func Parse(data []byte) (Config, error) {
 		}
 		if c.ClearRecordsKind != "history" && c.ClearRecordsKind != "quarantine" {
 			return c, errors.New("清空记录类型无效")
+		}
+	}
+	if c.RefreshRequestID != "" || c.RefreshRuntimeID != "" {
+		if c.ManualRequestID != "" || c.ManualRuntimeID != "" || len(c.ManualAccountIDs) != 0 || c.ClearRecordsRequestID != "" {
+			return c, errors.New("账号目录刷新必须单独提交")
+		}
+		if !commandRequestID.MatchString(c.RefreshRequestID) || !commandRuntimeID.MatchString(c.RefreshRuntimeID) {
+			return c, errors.New("账号目录刷新请求编号或运行实例编号无效")
 		}
 	}
 	if len(c.ManualAccountIDs) > 10000 {

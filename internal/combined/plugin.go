@@ -1,6 +1,7 @@
 package combined
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"sync"
@@ -8,6 +9,7 @@ import (
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
 	hcplugin "github.com/hashicorp/go-plugin"
 	"google.golang.org/grpc"
+	loginconfig "iqguard/internal/authrecovery/config"
 	loginplugin "iqguard/internal/authrecovery/plugin"
 	"iqguard/internal/guard"
 )
@@ -15,12 +17,15 @@ import (
 // Plugin is the existing IQ transport runtime with an independent automatic-login task.
 type Plugin struct {
 	*guard.Plugin
-	login *loginplugin.Plugin
+	login   *loginplugin.Plugin
+	updates updateChecker
 
-	mu     sync.Mutex
-	broker *hcplugin.GRPCBroker
-	conn   *grpc.ClientConn
-	closed bool
+	mu            sync.Mutex
+	broker        *hcplugin.GRPCBroker
+	conn          *grpc.ClientConn
+	closed        bool
+	iqSettings    []byte
+	loginSettings []byte
 }
 
 var (
@@ -39,6 +44,7 @@ func (p *Plugin) Close() {
 		return
 	}
 	p.closed = true
+	p.updates.close()
 	p.login.Close()
 	p.Plugin.Close()
 	if p.conn != nil {
@@ -80,6 +86,7 @@ func (p *Plugin) InitHostServices(ctx context.Context, request *pluginv1.InitHos
 	if loginErr != nil {
 		return &pluginv1.InitHostServicesResponse{Message: "掉线巡检存储初始化失败：" + loginErr.Error()}, nil
 	}
+	p.updates.start(releaseClient)
 	return &pluginv1.InitHostServicesResponse{Ready: true, Message: "智商检测和掉线巡检已连接宿主服务"}, nil
 }
 
@@ -109,10 +116,39 @@ func (p *Plugin) ApplyConfig(ctx context.Context, request *pluginv1.ApplyConfigR
 	if p.closed {
 		return &pluginv1.ApplyConfigResponse{Message: "插件进程已关闭"}, nil
 	}
+	// Canonicalize IQ settings independently of its own one-time operation fields.
+	iq := config.Config
+	hasIQCommand := iq.ManualRequestID != "" || iq.ManualRuntimeID != "" || len(iq.ManualAccountIDs) != 0 ||
+		iq.ClearRecordsRequestID != "" || iq.ClearRecordsRuntimeID != "" || iq.ClearRecordsKind != "" ||
+		iq.RefreshRequestID != "" || iq.RefreshRuntimeID != ""
+	iq.ManualRequestID, iq.ManualRuntimeID, iq.ManualAccountIDs = "", "", nil
+	iq.ClearRecordsRequestID, iq.ClearRecordsRuntimeID, iq.ClearRecordsKind = "", "", ""
+	iq.RefreshRequestID, iq.RefreshRuntimeID = "", ""
+	iqSettings, _ := json.Marshal(iq)
+	login := config.AutoLogin
+	login.ActionCommand = loginconfig.ActionCommand{}
+	loginSettings, _ := json.Marshal(login)
+	if config.AutoLogin.RequestID != "" && (hasIQCommand || p.iqSettings != nil && !bytes.Equal(iqSettings, p.iqSettings)) {
+		return &pluginv1.ApplyConfigResponse{Message: "账号仓库操作需要使用已保存的智商检测设置，并单独提交"}, nil
+	}
+	if (config.RefreshRequestID != "" || config.RefreshRuntimeID != "") && p.iqSettings != nil {
+		if !bytes.Equal(loginSettings, p.loginSettings) {
+			return &pluginv1.ApplyConfigResponse{Message: "刷新账号需要使用已保存的掉线巡检设置，并单独提交"}, nil
+		}
+		return p.Plugin.ApplyConfig(ctx, &pluginv1.ApplyConfigRequest{ConfigJson: iqRaw})
+	}
+	if handled, err := p.login.ApplyAction(ctx, config.AutoLogin); handled {
+		if err != nil {
+			return &pluginv1.ApplyConfigResponse{Message: err.Error()}, nil
+		}
+		return &pluginv1.ApplyConfigResponse{Applied: true, Message: "账号仓库操作已接收"}, nil
+	}
 	applied, err := p.Plugin.ApplyConfig(ctx, &pluginv1.ApplyConfigRequest{ConfigJson: iqRaw})
 	if err != nil || !applied.GetApplied() {
 		return applied, err
 	}
+	p.iqSettings = iqSettings
+	p.loginSettings = loginSettings
 	p.login.ApplyConfig(config.AutoLogin)
 	return applied, nil
 }
@@ -140,6 +176,11 @@ func (p *Plugin) Health(ctx context.Context, request *pluginv1.HealthRequest) (*
 		return nil, err
 	}
 	fields["auto_login"] = json.RawMessage(login.StatusJson)
+	update, err := json.Marshal(p.updates.snapshot())
+	if err != nil {
+		return nil, err
+	}
+	fields["update_info"] = update
 	status, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err

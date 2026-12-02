@@ -14,6 +14,7 @@ async function fixture(
     missingProxy = false,
     proxyChanged = false,
     organizationChanged = false,
+    assignProxyDuringLogin = false,
   } = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oauth-worker-fixture-"));
@@ -60,7 +61,7 @@ async function fixture(
       };
     },
     generate: async (proxyID) => {
-      assert.equal(proxyID, 5);
+      assert.equal(proxyID, missingProxy ? null : 5);
       calls.push("generate");
       return { auth_url: "fixture", session_id: "session" };
     },
@@ -112,8 +113,12 @@ async function fixture(
   const server = createWorker(config, {
     admin,
     loginBrowser: async (_chromium, _config, login) => {
-      assert.equal(login.resolved_proxy.id, 5);
-      assert.ok(login.resolved_proxy.upstreamURL.includes("proxy-user"));
+      if (missingProxy) assert.equal(login.resolved_proxy, null);
+      else {
+        assert.equal(login.resolved_proxy.id, 5);
+        assert.ok(login.resolved_proxy.upstreamURL.includes("proxy-user"));
+      }
+      if (assignProxyDuringLogin) account.proxy_id = 5;
       calls.push("browser");
       return { code: "fixture-code", state: "fixture-state" };
     },
@@ -259,10 +264,18 @@ test("deleted configured account is absent from the live host directory", async 
   assert.equal(body.data.items[0].id, 7);
 });
 
-test("unbound account never launches login or exchanges tokens", async (t) => {
+test("unbound account logs in directly and verifies recovered credentials", async (t) => {
   const f = await fixture(t, { missingProxy: true });
-  assert.equal((await login(f)).code, "proxy_required");
-  assert.deepEqual(f.calls, []);
+  const result = await login(f);
+  assert.equal(result.ok, true);
+  assert.equal(result.proxy_id, null);
+  assert.deepEqual(f.calls, ["generate", "browser", "exchange", "apply"]);
+  assert.equal(f.applied, 1);
+});
+
+test("a proxy assigned during direct login blocks credential writeback", async (t) => {
+  const f = await fixture(t, { missingProxy: true, assignProxyDuringLogin: true });
+  assert.equal((await login(f)).code, "account_changed");
   assert.equal(f.applied, 0);
 });
 test("changed proxy configuration blocks credential writeback", async (t) => {

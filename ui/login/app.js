@@ -9,7 +9,25 @@
   let storedWorkerURL = "";
   let managedRuntime = true;
   let savedAccounts = [];
-  let previewAccounts = [];
+  let warehouseDirty = false;
+  let formBusy = true;
+  let importOpener = null;
+  let platformState = {};
+  let platformFacts;
+  const warehouseSelection = new Set();
+  const warehouseRevealed = new Set();
+  let warehouseRevision = 0;
+  let warehouseCopying = false;
+  let persistedAccountRevisions = new Map();
+  let actionSubmitting = false;
+  let activeAction = null;
+  let actionSubmitError = "";
+  let pollRequest = null;
+  const pageSizes = [20, 50, 100];
+  const pages = {
+    warehouse: { page: 1, size: 20, total: 0, ready: false },
+    platform: { page: 1, size: 20, total: 0, ready: false },
+  };
   const { parseBatch, mergeAccounts } = globalThis.accountImport;
   const tabList = $("plugin-tabs");
   const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
@@ -33,12 +51,14 @@
     login_timeout_seconds: 180,
   };
   function selectTab(tab, focus = false) {
+    if (tab.id !== "tab-accounts") hideWarehouseCredentials();
     for (const item of tabs) {
       const selected = item === tab;
       item.setAttribute("aria-selected", String(selected));
       item.tabIndex = selected ? 0 : -1;
       $(item.getAttribute("aria-controls")).hidden = !selected;
     }
+    $("settings-actions").hidden = !["tab-accounts", "tab-settings"].includes(tab.id);
     if (focus) tab.focus();
     if (hasBridge && tab.id === "tab-account-status") poll();
   }
@@ -83,9 +103,31 @@
   function safe(v) {
     return panel.redact(v);
   }
+  function markSettingsChanged() {
+    if (formBusy) return;
+    msg("");
+    $("settings-save-message").textContent = "有未保存的修改。";
+    $("settings-save-message").className = "hint";
+  }
+  async function saveSettings() {
+    if (formBusy) return;
+    msg("");
+    const message = $("settings-save-message");
+    message.textContent = "正在保存…";
+    message.className = "hint";
+    try {
+      const result = await panel.save();
+      message.textContent = safe(result?.message);
+      message.className = `hint ${result?.ok ? "success" : "error"}`;
+      if (!$("settings-actions").hidden) msg("");
+    } catch (error) {
+      message.textContent = safe(error.message);
+      message.className = "hint error";
+    }
+  }
   function secrets() {
     const values = [storedWorkerKey];
-    for (const account of [...savedAccounts, ...previewAccounts]) {
+    for (const account of savedAccounts) {
       values.push(account.password, account.totp_secret, account.proxy?.username, account.proxy?.password);
     }
     return values;
@@ -93,13 +135,19 @@
   function apply(raw) {
     const x = { ...defaults, ...(raw && typeof raw === "object" ? raw : {}) };
     c.enabled.checked = !!x.enabled;
+    $("login-disabled").checked = !c.enabled.checked;
     c.interval_seconds.value = x.interval_seconds;
     c.timeout_seconds.value = x.timeout_seconds;
     c.cooldown_minutes.value = x.cooldown_minutes;
     c.max_attempts.value = x.max_attempts;
     c.login_timeout_seconds.value = x.login_timeout_seconds;
     savedAccounts = Array.isArray(x.login_accounts) ? x.login_accounts : [];
-    previewAccounts = [];
+    persistedAccountRevisions = new Map(savedAccounts.map((account) => [emailKey(account.email), JSON.stringify(account)]));
+    warehouseRevision += 1;
+    warehouseSelection.clear();
+    warehouseRevealed.clear();
+    warehouseCopyMessage("");
+    warehouseDirty = false;
     storedWorkerURL =
       typeof x.login_worker_url === "string" && x.login_worker_url
         ? x.login_worker_url
@@ -107,75 +155,257 @@
     storedWorkerKey =
       typeof x.login_worker_token === "string" ? x.login_worker_token : "";
     managedRuntime = x.managed_runtime !== false;
-    $("account-lines").value = "";
-    importMessage("");
-    renderAccounts(savedAccounts);
+    closeImport();
+    renderAccounts();
+    $("settings-save-message").textContent = "";
     msg("");
   }
   function importMessage(message, kind = "") {
     $("import-message").textContent = safe(message);
     $("import-message").className = `hint ${kind}`;
   }
-  function renderAccounts(accounts, isPreview = false) {
-    $("import-count").textContent = isPreview
-      ? `保存后共 ${accounts.length} 个账号`
-      : `已保存 ${accounts.length} 个账号`;
-    const body = $("import-preview");
+  function updatePager(kind, total, ready = true) {
+    const state = pages[kind];
+    const previousPage = state.page;
+    state.total = total;
+    state.ready = ready;
+    const count = Math.max(1, Math.ceil(total / state.size));
+    state.page = Math.min(Math.max(state.page, 1), count);
+    if (state.page !== previousPage) $(`${kind}-table-area`).scrollTop = 0;
+    $(`${kind}-page-size`).value = String(state.size);
+    $(`${kind}-page-size`).disabled = formBusy || !ready || total === 0;
+    $(`${kind}-prev`).disabled = formBusy || !ready || state.page <= 1;
+    $(`${kind}-next`).disabled = formBusy || !ready || state.page >= count;
+    $(`${kind}-page-status`).textContent = ready ? `第 ${state.page} / ${count} 页 · 共 ${total} 条` : "条数未知";
+    return (state.page - 1) * state.size;
+  }
+  function renderAccounts() {
+    $("import-count").textContent = `${warehouseDirty ? "待保存" : "已保存"} ${savedAccounts.length} 个账号`;
+    const start = updatePager("warehouse", savedAccounts.length);
+    hideWarehouseCredentials();
+    const body = $("warehouse-rows");
     body.replaceChildren();
-    if (!accounts.length) {
-      const td = document.createElement("td");
-      td.colSpan = 2;
-      td.textContent = "暂无账号";
+    if (!savedAccounts.length) {
       const row = document.createElement("tr");
-      row.append(td);
+      const cell = document.createElement("td");
+      cell.colSpan = 12;
+      cell.textContent = "暂无账号";
+      row.append(cell);
       body.append(row);
+    }
+    savedAccounts.slice(start, start + pages.warehouse.size).forEach((account, offset) => {
+      const index = start + offset;
+      const row = document.createElement("tr");
+      row.dataset.warehouseIndex = String(index);
+      const selectionCell = document.createElement("td");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.dataset.selectAccount = String(index);
+      checkbox.setAttribute("aria-label", `选择账号 ${account.email}`);
+      checkbox.checked = warehouseSelection.has(emailKey(account.email));
+      selectionCell.append(checkbox);
+      const identity = document.createElement("td");
+      identity.textContent = account.email;
+      row.append(selectionCell, identity);
+      for (const key of ["password", "totp", "proxy"]) {
+        const cell = document.createElement("td");
+        const value = document.createElement("span");
+        if (key === "proxy" && !account.proxy?.host) {
+          value.textContent = "直连";
+        } else {
+          value.dataset.credential = key;
+          value.textContent = "••••••";
+        }
+        cell.append(value);
+        row.append(cell);
+      }
+      for (const key of ["status", "link", "plan", "expiry", "usage"]) {
+        const cell = document.createElement("td");
+        cell.dataset.warehouseField = key;
+        row.append(cell);
+      }
+      const importedAt = document.createElement("td");
+      importedAt.dataset.importedAt = "";
+      importedAt.textContent = importDate(account.imported_at);
+      row.append(importedAt);
+      const actions = document.createElement("td");
+      actions.className = "warehouse-row-actions";
+      for (const [action, label] of [["login", "登录"], ["plan", "查询套餐"], ["usage", "查询用量"], ["copy", "复制"], ["reveal", "显示"]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.warehouseAction = action;
+        button.dataset.accountIndex = String(index);
+        button.textContent = label;
+        if (action === "reveal") button.setAttribute("aria-pressed", "false");
+        actions.append(button);
+      }
+      row.append(actions);
+      body.append(row);
+    });
+    updateWarehouseSelection();
+    updateWarehouseStatuses();
+  }
+  function proxyText(proxy) {
+    if (typeof proxy?.host !== "string" || !proxy.host) return "";
+    const host = proxy.host.includes(":") && !proxy.host.startsWith("[") ? `[${proxy.host}]` : proxy.host;
+    if (!proxy.protocol || proxy.protocol === "auto") {
+      return `${host}:${proxy.port}:${proxy.username ?? ""}:${proxy.password ?? ""}`;
+    }
+    return `${proxy.protocol}://${encodeURIComponent(proxy.username ?? "")}:${encodeURIComponent(proxy.password ?? "")}@${host}:${proxy.port}`;
+  }
+  function warehouseLine(account) {
+    const login = `${account.email}----${account.password ?? ""}----${account.totp_secret ?? ""}`;
+    const proxy = proxyText(account.proxy);
+    return proxy ? `${login}|${proxy}` : login;
+  }
+  function warehouseCopyMessage(message, kind = "") {
+    $("warehouse-copy-message").textContent = message;
+    $("warehouse-copy-message").className = `hint ${kind}`;
+  }
+  function updateWarehouseSelection() {
+    const start = (pages.warehouse.page - 1) * pages.warehouse.size;
+    const visible = savedAccounts.slice(start, start + pages.warehouse.size);
+    const selectedOnPage = visible.filter((account) => warehouseSelection.has(emailKey(account.email))).length;
+    const selectPage = $("warehouse-select-page");
+    selectPage.checked = visible.length > 0 && selectedOnPage === visible.length;
+    selectPage.indeterminate = selectedOnPage > 0 && selectedOnPage < visible.length;
+    selectPage.disabled = formBusy || !visible.length;
+    $("select-warehouse-all").disabled = formBusy || !savedAccounts.length;
+    $("select-warehouse-all").textContent = savedAccounts.length > 0 && warehouseSelection.size === savedAccounts.length ? "取消全选" : "全选";
+    $("copy-warehouse").disabled = formBusy || warehouseCopying || !warehouseSelection.size;
+    $("warehouse-selection-count").textContent = `已选 ${warehouseSelection.size} 个账号`;
+    for (const checkbox of $("warehouse-rows").querySelectorAll("[data-select-account]")) {
+      const account = savedAccounts[Number(checkbox.dataset.selectAccount)];
+      checkbox.checked = Boolean(account && warehouseSelection.has(emailKey(account.email)));
+    }
+    for (const button of $("warehouse-rows").querySelectorAll('[data-warehouse-action="copy"]')) {
+      button.disabled = formBusy || warehouseCopying;
+    }
+  }
+  function hideWarehouseCredentials() {
+    warehouseRevealed.clear();
+    for (const value of $("warehouse-rows").querySelectorAll("[data-credential]")) value.textContent = "••••••";
+    for (const button of $("warehouse-rows").querySelectorAll('[data-warehouse-action="reveal"]')) {
+      button.textContent = "显示";
+      button.setAttribute("aria-pressed", "false");
+    }
+  }
+  function toggleWarehouseCredentials(button, account) {
+    const key = emailKey(account.email);
+    const visible = !warehouseRevealed.has(key);
+    if (visible) warehouseRevealed.add(key);
+    else warehouseRevealed.delete(key);
+    const row = button.closest("tr");
+    for (const [field, value] of [["password", account.password], ["totp", account.totp_secret], ["proxy", proxyText(account.proxy)]]) {
+      const cell = row.querySelector(`[data-credential="${field}"]`);
+      if (cell) cell.textContent = visible ? String(value ?? "") : "••••••";
+    }
+    button.textContent = visible ? "隐藏" : "显示";
+    button.setAttribute("aria-pressed", String(visible));
+  }
+  function fallbackWarehouseCopy(value, returnFocus) {
+    const field = document.createElement("textarea");
+    field.setAttribute("aria-label", "复制账号资料");
+    field.value = value;
+    field.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;";
+    panel.root.append(field);
+    try {
+      field.focus();
+      field.select();
+      if (!document.execCommand("copy")) throw new Error("Copy unavailable");
+    } finally {
+      field.value = "";
+      field.remove();
+      if (!panel.root.host.hidden && returnFocus?.isConnected) returnFocus.focus();
+    }
+  }
+  async function copyWarehouse(accounts, returnFocus) {
+    if (formBusy || warehouseCopying || !accounts.length) return;
+    const revision = warehouseRevision;
+    warehouseCopying = true;
+    warehouseCopyMessage("");
+    updateWarehouseSelection();
+    try {
+      const value = accounts.map(warehouseLine).join("\n");
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+        await navigator.clipboard.writeText(value);
+      } catch {
+        if (revision !== warehouseRevision) return;
+        fallbackWarehouseCopy(value, returnFocus);
+      }
+      if (revision === warehouseRevision) warehouseCopyMessage(`已复制 ${accounts.length} 个账号。`, "success");
+    } catch {
+      if (revision === warehouseRevision) warehouseCopyMessage("复制失败，请重试或检查浏览器剪贴板权限。", "error");
+    } finally {
+      warehouseCopying = false;
+      updateWarehouseSelection();
+      if (revision === warehouseRevision && !panel.root.host.hidden && returnFocus?.isConnected) returnFocus.focus();
+    }
+  }
+  function updateImportButton() {
+    $("confirm-import").disabled = formBusy || !$("account-lines").value.trim();
+  }
+  function resetImportMessage() {
+    importMessage("");
+    $("account-lines").removeAttribute("aria-invalid");
+    updateImportButton();
+  }
+  function openImport() {
+    if (formBusy || $("import-dialog").open) return;
+    importOpener = panel.root.activeElement;
+    $("account-lines").value = "";
+    resetImportMessage();
+    $("import-dialog").showModal();
+    $("account-lines").focus();
+  }
+  function closeImport() {
+    const dialog = $("import-dialog");
+    const wasOpen = dialog.open;
+    if (wasOpen) dialog.close();
+    $("account-lines").value = "";
+    resetImportMessage();
+    if (wasOpen) importOpener?.focus();
+    importOpener = null;
+  }
+  function confirmImport() {
+    if (formBusy) return;
+    const input = $("account-lines");
+    resetImportMessage();
+    let importedAccounts;
+    let importedCandidates;
+    try {
+      importedAccounts = parseBatch(input.value);
+      if (!importedAccounts.length) throw new Error("请先粘贴账号。");
+      importedCandidates = mergeAccounts(savedAccounts, importedAccounts);
+    } catch (e) {
+      importMessage(e.message, "error");
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
       return;
     }
-    for (const account of accounts) {
-      const row = document.createElement("tr");
-      const email = document.createElement("td");
-      email.textContent = account.email;
-      const address = document.createElement("td");
-      if (typeof account.proxy?.host === "string") {
-        const { protocol, host, port } = account.proxy;
-        const displayHost =
-          host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-        address.textContent =
-          !protocol || protocol === "auto"
-            ? `自动识别 · ${displayHost}:${port}（启用导入时检测）`
-            : `${protocol}://${displayHost}:${port}`;
-      }
-      row.append(email, address);
-      body.append(row);
-    }
-  }
-  function resetImportPreview() {
-    previewAccounts = [];
-    importMessage("");
-    renderAccounts(savedAccounts);
-  }
-  function parseInput() {
-    previewAccounts = parseBatch($("account-lines").value);
-    return mergeAccounts(savedAccounts, previewAccounts);
-  }
-  function showPreview() {
-    try {
-      const accounts = parseInput();
-      renderAccounts(accounts, previewAccounts.length > 0);
-      $("imported-list").open = true;
-      importMessage(
-        previewAccounts.length
-          ? `已校验 ${previewAccounts.length} 行。`
-          : "请先粘贴账号。",
-      );
-    } catch (e) {
-      renderAccounts(savedAccounts);
-      importMessage(e.message, "error");
-    }
+    const confirmedAt = new Date().toISOString();
+    const previousTimes = new Map(savedAccounts.map((account) => [emailKey(account.email), account.imported_at]));
+    const importedEmails = new Set(importedAccounts.map((account) => emailKey(account.email)));
+    savedAccounts = importedCandidates.map((account) => importedEmails.has(emailKey(account.email))
+      ? { ...account, imported_at: previousTimes.get(emailKey(account.email)) || confirmedAt }
+      : account);
+    warehouseRevision += 1;
+    warehouseSelection.clear();
+    warehouseCopyMessage("");
+    warehouseDirty = true;
+    closeImport();
+    renderAccounts();
+    markSettingsChanged();
+    msg("已加入账号仓库，点击底部「保存」后生效。");
   }
   function revealField(tab, field, message) {
     panel.activate();
     selectTab($(tab));
+    if (field === $("account-lines")) {
+      openImport();
+      importMessage(message, "error");
+    }
     if (field) {
       field.setAttribute("aria-invalid", "true");
       field.focus();
@@ -184,13 +414,7 @@
   }
   function read(connection) {
     for (const field of [...Object.values(c), $("account-lines")]) field.removeAttribute("aria-invalid");
-    let accounts;
-    try {
-      accounts = $("account-lines").value.trim() ? parseInput() : savedAccounts;
-    } catch (error) {
-      revealField("tab-accounts", $("account-lines"), error.message);
-      throw error;
-    }
+    const accounts = savedAccounts;
     if (c.enabled.checked && managedRuntime && !connection.admin_api_key) {
       panel.focusKey();
       throw new Error("启用掉线巡检时必须填写宿主管理密钥。");
@@ -266,7 +490,7 @@
     ["credentials_missing", "未导入"],
     ["email_missing", "平台账号缺少邮箱"],
     ["identity_ambiguous", "平台邮箱冲突"],
-    ["credentials_ambiguous", "账号库邮箱重复"],
+    ["credentials_ambiguous", "账号仓库邮箱重复"],
   ]);
   const accountStatusSources = new Map([
     ["host_oauth_exchange", "OAuth 授权"],
@@ -275,9 +499,13 @@
     ["accounts_check", "上游账号检查"],
     ["host_saved_credentials", "宿主账号记录"],
     ["host_stored_credentials", "宿主账号记录"],
+    ["oauth_login", "OAuth 授权"],
+    ["upstream_quota", "上游配额查询"],
+    ["upstream_quota_unavailable", "上游实时查询失败"],
     ["unknown", "来源未确认"],
   ]);
   const accountProfileErrors = new Map([
+    ["quota_unavailable", "本次实时查询失败，请检查账号授权或上游连接"],
     ["plan_unavailable", "未获取套餐"],
     ["subscription_expiry_unavailable", "上游未返回套餐到期时间"],
     ["upstream_status_unconfirmed", "上游账号状态未确认"],
@@ -291,6 +519,15 @@
     minute: "2-digit",
     hourCycle: "h23",
   });
+  const importDateFormat = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  function importDate(value) {
+    if (typeof value !== "string" || !value) return "—";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "—" : importDateFormat.format(date);
+  }
   function accountDate(value) {
     if (typeof value !== "string" && typeof value !== "number") return "";
     if (typeof value === "number" && (!Number.isFinite(value) || value <= 0))
@@ -310,31 +547,268 @@
   const record = (value) =>
     !!value && typeof value === "object" && !Array.isArray(value);
 
-  function accountProfiles(accounts, profiles) {
-    const emails = new Map();
+  function observationTime(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/u.test(value)) return -Infinity;
+    const time = Date.parse(value);
+    return Number.isFinite(time) ? time : -Infinity;
+  }
+  function newerObservation(current, value, checkedAt, priority = 0, finishedAt) {
+    const time = observationTime(checkedAt);
+    const finished = observationTime(finishedAt);
+    const observation = { value, time, priority, checkedAt, finished };
+    if (!current) return observation;
+    // Quota timestamps have second precision. Use the verified completion order
+    // for two jobs in the same observation second.
+    if (Number.isFinite(time) && Number.isFinite(finished) && Number.isFinite(current.finished) &&
+        Math.floor(time / 1000) === Math.floor(current.time / 1000) && finished !== current.finished) {
+      return finished > current.finished ? observation : current;
+    }
+    return time > current.time || (time === current.time && priority >= current.priority) ? observation : current;
+  }
+
+  function indexPlatformFacts(accounts, state, ready) {
+    const byEmail = new Map();
+    const byAccount = new Map();
     for (const account of accounts) {
       const email = emailKey(account.email);
-      if (email) emails.set(email, (emails.get(email) || 0) + 1);
+      const checkedAt = account.checked_at || state.platform_last_read;
+      byAccount.set(account, {
+        subscription: newerObservation(null, account, checkedAt),
+        authorization: null,
+        directoryCheckedAt: checkedAt,
+        usage: account.usage ? newerObservation(null, { windows: account.usage }, account.usage.checked_at || checkedAt) : null,
+        liveSubscription: null,
+      });
+      if (email) byEmail.set(email, byEmail.has(email) || !validAccountID(account.id) || account.login_issue === "identity_ambiguous" ? null : account);
     }
-    const byIdentity = new Map();
-    for (const profile of Array.isArray(profiles) ? profiles.filter(record) : []) {
+
+    const apply = (profile, job) => {
+      if (!record(profile)) return;
       const email = emailKey(profile.email);
-      if (!email) continue;
-      const key = validAccountID(profile.id) ? `${profile.id}:${email}` : email;
-      byIdentity.set(key, byIdentity.has(key) ? null : profile);
-    }
-    return (account) => {
-      const email = emailKey(account.email);
-      if (!email || account.login_issue === "identity_ambiguous") return null;
-      const key = `${account.id}:${email}`;
-      if (byIdentity.has(key)) return byIdentity.get(key);
-      return emails.get(email) === 1 ? byIdentity.get(email) : null;
+      const batch = job?.action === "refresh";
+      if (!email || (job && !batch && email !== emailKey(job.email))) return;
+      const account = byEmail.get(email);
+      if (!account || !validAccountID(profile.id) || profile.id !== account.id) return;
+      const snapshot = byAccount.get(account);
+      const checkedAt = profile.checked_at;
+      const finishedAt = job?.finished_at;
+      const hasObservationTime = Number.isFinite(observationTime(checkedAt));
+      const source = profile.status_source;
+      const quotaUnavailable = source === "upstream_quota_unavailable";
+      const quota = source === "upstream_quota" || quotaUnavailable;
+      if (batch && (!quota || !hasObservationTime)) return;
+      const oauth = source === "host_oauth_exchange" || source === "oauth_login";
+      const successful = !job || job.status === "done";
+      const hasSubscription = Object.hasOwn(profile, "plan_type") || Object.hasOwn(profile, "subscription_expires_at");
+      if ((quota || (oauth && successful)) && hasObservationTime) {
+        // A directory read dates the stored record. It does not query the upstream subscription.
+        snapshot.liveSubscription = newerObservation(snapshot.liveSubscription, profile, checkedAt, quota ? 2 : 1, finishedAt);
+      } else if (!quota && successful && hasSubscription && job?.action !== "usage") {
+        snapshot.subscription = newerObservation(snapshot.subscription, profile, checkedAt, job ? 0 : 1, finishedAt);
+      }
+      const authorizationObserved = quota ? hasObservationTime && (!quotaUnavailable || batch) :
+        successful || blockedAccountStatuses.has(profile.account_status);
+      // A passive directory read cannot measure upstream status. Discard older
+      // historical failures when the directory already read a newer snapshot.
+      const staleFailure = job?.status === "failed" && !quota &&
+        observationTime(checkedAt) < observationTime(snapshot.directoryCheckedAt);
+      if (authorizationObserved && !staleFailure && (quotaUnavailable || Object.hasOwn(profile, "account_status"))) {
+        snapshot.authorization = newerObservation(snapshot.authorization, profile, checkedAt, job ? 1 : 2, finishedAt);
+      }
+      const usage = job?.result?.usage ?? profile.usage;
+      if (batch || usage != null || (job?.action === "usage" && !successful)) {
+        const usageCheckedAt = successful ? job?.result?.usage_checked_at || usage?.checked_at || checkedAt : finishedAt || checkedAt;
+        const windows = successful && !quotaUnavailable ? usage : null;
+        snapshot.usage = newerObservation(snapshot.usage, { windows, source: batch ? source : "" }, usageCheckedAt, job ? 1 : 0, finishedAt);
+      }
     };
+    if (Array.isArray(state.accounts)) state.accounts.forEach((profile) => apply(profile));
+    for (const job of Array.isArray(state.action_jobs) ? state.action_jobs : []) {
+      if (!record(job) || !["done", "failed"].includes(job.status)) continue;
+      if (job.action === "refresh") {
+        if (job.status === "done" && Array.isArray(job.result?.profiles)) {
+          job.result.profiles.forEach((profile) => apply(profile, job));
+        }
+        continue;
+      }
+      const profile = job.result?.profile;
+      if (record(profile)) {
+        apply(profile, job);
+      } else if (job.status === "failed" && ["plan", "usage"].includes(job.action)) {
+        // A failure without a profile can clear only the account that submitted it.
+        const account = byEmail.get(emailKey(job.email));
+        if (!account || job.account_id !== account.id || observationTime(job.finished_at) === -Infinity) continue;
+        const snapshot = byAccount.get(account);
+        if (job.action === "plan") {
+          snapshot.liveSubscription = newerObservation(snapshot.liveSubscription,
+            { status_source: "upstream_quota_unavailable" }, job.finished_at, 2, job.finished_at);
+        } else {
+          snapshot.usage = newerObservation(snapshot.usage, null, job.finished_at, 1, job.finished_at);
+        }
+      }
+    }
+    return { byEmail, byAccount, ready };
+  }
+
+  function warehouseFacts(account) {
+    const linked = platformFacts?.byEmail.get(emailKey(account.email));
+    const facts = platformFacts?.byAccount.get(linked);
+    const subscription = (facts?.liveSubscription || facts?.subscription)?.value;
+    const authorization = facts?.authorization?.value;
+    const state = authorization?.account_status;
+    const banned = ["banned", "deactivated", "suspended"].includes(state);
+    const hostNormal = (!state || state === "unknown") && linked?.auth_status === "normal";
+    const normal = ["normal", "available", "authenticated"].includes(state) || hostNormal;
+    const status = authorization?.status_source === "upstream_quota_unavailable" ? "未知" : banned ? "封号" : normal ? "正常" : "未知";
+    return {
+      status,
+      link: linked ? "已关联" : platformFacts?.ready ? "未关联" : "未知",
+      plan: subscription?.plan_type || (facts?.liveSubscription ? "未知" : "未查询"),
+      expiry: accountDate(subscription?.subscription_expires_at) || (facts?.liveSubscription ? "未知" : "未查询"),
+      usage: accountUsage(facts?.usage, "未查询"),
+      authorization,
+      subscription,
+      usageObservation: facts?.usage,
+      linked,
+    };
+  }
+  function accountUsage(observation, defaultText) {
+    const usage = observation?.value?.windows;
+    const missing = observation?.value?.source ? "未知" : defaultText;
+    if (typeof usage === "string") return safe(usage);
+    if (!record(usage)) return missing;
+    if (typeof usage.summary === "string") return safe(usage.summary);
+    const limits = [];
+    for (const [key, label] of [["primary_window", "短期"], ["secondary_window", "长期"], ["five_hour", "5小时"], ["seven_day", "7天"]]) {
+      const window = usage[key] || usage.rate_limit?.[key];
+      const used = window?.used_percent ?? window?.utilization;
+      if (Number.isFinite(used)) limits.push(`${label} ${used}%`);
+    }
+    if (Number.isFinite(usage.used_percent)) limits.push(`${usage.used_percent}%`);
+    if (Number.isFinite(usage.used) && Number.isFinite(usage.limit)) limits.push(`${usage.used} / ${usage.limit}`);
+    return limits.length ? limits.join(" · ") : missing;
+  }
+  function usageTooltip(observation) {
+    return [accountStatusSources.get(observation?.value?.source), accountDate(observation?.checkedAt)].filter(Boolean).join("\n");
+  }
+  function warehouseActionMessage(message, kind = "", action = "") {
+    const targets = action === "refresh" ? ["warehouse-refresh-message", "platform-refresh-message"] : ["warehouse-action-message"];
+    for (const id of targets) {
+      const feedback = $(id);
+      feedback.textContent = safe(message);
+      feedback.className = `hint ${kind}`;
+    }
+  }
+  function updateWarehouseStatuses() {
+    const busy = actionSubmitting || Boolean(activeAction) || platformState.running === true;
+    const runtimeReady = platformState.host_ready === true && typeof platformState.runtime_id === "string" && platformState.runtime_id;
+    for (const id of ["platform-refresh", "warehouse-refresh"]) {
+      $(id).disabled = formBusy || busy || !runtimeReady || !panel.hasSavedKey();
+    }
+    for (const row of $("warehouse-rows").querySelectorAll("tr[data-warehouse-index]")) {
+      const account = savedAccounts[Number(row.dataset.warehouseIndex)];
+      if (!account) continue;
+      const facts = warehouseFacts(account);
+      for (const key of ["status", "link", "plan", "expiry", "usage"]) {
+        const cell = row.querySelector(`[data-warehouse-field="${key}"]`);
+        cell.textContent = safe(facts[key]);
+        if (key === "plan" || key === "expiry") cell.title = accountStatusSources.get(facts.subscription?.status_source) || "";
+        if (key === "status") cell.title = accountStatusSources.get(facts.authorization?.status_source) || "";
+        if (key === "usage") cell.title = usageTooltip(facts.usageObservation);
+        cell.className = key === "status" ? facts.status === "封号" ? "account-status-blocked" : facts.status === "正常" ? "account-status-available" : "" : "";
+      }
+      for (const button of row.querySelectorAll('[data-warehouse-action="login"], [data-warehouse-action="plan"], [data-warehouse-action="usage"]')) {
+        const action = button.dataset.warehouseAction;
+        const sameSaved = persistedAccountRevisions.get(emailKey(account.email)) === JSON.stringify(account);
+        button.disabled = formBusy || busy || !runtimeReady || !sameSaved || (action !== "login" && !facts.linked);
+        button.title = !sameSaved ? "请先保存账号资料" : action !== "login" && !facts.linked ? "请先登录并关联平台账号" : "";
+      }
+    }
+  }
+  function updateWarehouseActionState(state) {
+    if (!activeAction) return;
+    const { label, type } = activeAction;
+    if (typeof state.runtime_id === "string" && state.runtime_id !== activeAction.runtimeId) {
+      activeAction = null;
+      warehouseActionMessage("插件进程已变更，请重新操作。", "error", type);
+      return;
+    }
+    const jobs = Array.isArray(state.action_jobs) ? state.action_jobs : [];
+    const job = jobs.find((item) => item?.request_id === activeAction.requestId || item?.job_id === activeAction.requestId);
+    if (!job) {
+      activeAction.missingSince ||= Date.now();
+      if (!state.running && Date.now() - activeAction.missingSince >= 15000) {
+        activeAction = null;
+        warehouseActionMessage("账号任务结果暂不可用，请重新操作。", "error", type);
+      }
+      return;
+    }
+    activeAction.missingSince = 0;
+    activeAction.accepted = true;
+    if (["queued", "running"].includes(job.status)) {
+      warehouseActionMessage(type === "refresh" ? "正在刷新平台账号…" : `${label}中…`, "", type);
+      return;
+    }
+    activeAction = null;
+    if (job.status === "done") {
+      const partialFailure = type === "refresh" && Array.isArray(job.result?.profiles) &&
+        job.result.profiles.some((profile) => profile?.status_source === "upstream_quota_unavailable");
+      warehouseActionMessage(job.message || `${label}完成。`, partialFailure ? "error" : "success", type);
+    }
+    else warehouseActionMessage(job.message || `${label}失败，请重试。`, "error", type);
+  }
+  async function runWarehouseAction(type, account) {
+    if (formBusy || actionSubmitting || activeAction) return;
+    const label = { login: "登录", plan: "查询套餐", usage: "查询用量", refresh: "刷新平台账号" }[type];
+    const refresh = type === "refresh";
+    if (!label) return;
+    if (!refresh && persistedAccountRevisions.get(emailKey(account.email)) !== JSON.stringify(account)) {
+      warehouseActionMessage("请先保存账号资料。", "error");
+      return;
+    }
+    actionSubmitting = true;
+    actionSubmitError = "";
+    warehouseActionMessage(refresh ? "正在刷新平台账号…" : `正在提交${label}…`, "", type);
+    updateWarehouseStatuses();
+    try {
+      // Finish any older status request before rendering the command preflight.
+      await pollRequest;
+      await poll();
+      const current = platformState;
+      if (!current.host_ready || typeof current.runtime_id !== "string" || !current.runtime_id) throw new Error("插件尚未就绪，请稍后重试。");
+      if (current.running) throw new Error("已有巡检或账号操作正在运行，请稍后重试。");
+      const requestId = `login-${Date.now().toString(36)}-${crypto.getRandomValues(new Uint32Array(2)).join("-")}`;
+      activeAction = { requestId, runtimeId: current.runtime_id, type, label, missingSince: 0 };
+      const command = { action_request_id: requestId, action_runtime_id: current.runtime_id };
+      try {
+        if (refresh) await request("login.refresh", command, 31000);
+        else await request("login.command", { ...command, action_email: account.email,
+          action_type: type, expected_account: account }, 31000);
+      } catch (error) {
+        if (error.commandRejected) throw error;
+        actionSubmitError = error.message;
+      }
+      await pollRequest;
+      await poll();
+      if (activeAction) {
+        const jobs = Array.isArray(platformState.action_jobs) ? platformState.action_jobs : [];
+        if (!jobs.some((job) => job?.request_id === requestId || job?.job_id === requestId)) {
+          activeAction.missingSince ||= Date.now();
+          warehouseActionMessage(actionSubmitError ? `提交结果待确认：${actionSubmitError}` : `正在确认${label}任务…`, "", type);
+        }
+      }
+    } catch (error) {
+      activeAction = null;
+      warehouseActionMessage(error.message, "error", type);
+    } finally {
+      actionSubmitting = false;
+      updateWarehouseStatuses();
+    }
   }
 
   function renderAccountStatuses(state = {}) {
+    platformState = state;
     const body = $("account-status-rows");
-    const summary = $("platform-directory-status");
     const directoryError =
       typeof state.platform_error === "string" && state.platform_error;
     const ready =
@@ -343,18 +817,16 @@
       state.platform_total >= 0 &&
       Array.isArray(state.platform_accounts);
     const accounts = ready ? state.platform_accounts.filter(record) : [];
-    const lastRead = ready ? accountDate(state.platform_last_read) : "";
-    const count = ready ? `${state.platform_total} 个平台账号` : "平台账号数未知";
-    summary.textContent = [count, lastRead && `读取于 ${lastRead}`].filter(Boolean).join(" · ");
-    summary.classList.toggle("error", Boolean(directoryError));
-    const profileFor = accountProfiles(accounts, state.accounts);
+    platformFacts = indexPlatformFacts(accounts, state, ready);
+    const start = updatePager("platform", accounts.length, ready);
     const rows = document.createDocumentFragment();
-    for (const account of accounts) {
-      const profile = profileFor(account);
+    for (const account of accounts.slice(start, start + pages.platform.size)) {
+      const facts = platformFacts.byAccount.get(account);
+      const profile = facts.authorization?.value;
+      const subscription = (facts.liveSubscription || facts.subscription).value;
       const row = document.createElement("tr");
       const status = profile?.account_status;
-      const expiry = accountDate(account.subscription_expires_at) ||
-        accountDate(profile?.subscription_expires_at);
+      const expiry = accountDate(subscription.subscription_expires_at);
       const id = validAccountID(account.id) ? `#${account.id}` : "";
       const identity = account.email || account.name || id || "未知";
       const values = [
@@ -363,8 +835,9 @@
           (account.status === "error" ? "异常（原因未知）" : "未知"),
         account.login_available === true ? "已匹配" :
           loginIssueLabels.get(account.login_issue) || "未匹配",
-        account.plan_type || profile?.plan_type || "未知",
+        subscription.plan_type || "未知",
         expiry || "未知",
+        accountUsage(facts.usage, "未知"),
         accountStatusLabels.get(status) || "未知",
         accountDate(profile?.checked_at) || "—",
       ];
@@ -386,12 +859,12 @@
         cells[1].classList.add("account-status-available");
       if (account.auth_status === "auth_error")
         cells[1].classList.add("account-status-blocked");
-      const tokenExpiry = accountDate(account.token_expires_at) ||
-        accountDate(profile?.token_expires_at);
-      if (tokenExpiry) cells[4].title = `Token 到期时间 ${tokenExpiry}`;
-      if (account.plan_type)
-        cells[3].title = accountStatusSources.get(account.status_source) || "宿主账号记录";
-      const statusCell = cells[5];
+      const tokenExpiry = accountDate(account.token_expires_at);
+      const subscriptionSource = accountStatusSources.get(subscription.status_source) || "";
+      cells[3].title = subscriptionSource;
+      cells[4].title = [subscriptionSource, tokenExpiry && `Token 到期时间 ${tokenExpiry}`].filter(Boolean).join("\n");
+      cells[5].title = usageTooltip(facts.usage);
+      const statusCell = cells[6];
       if (status === "available")
         statusCell.classList.add("account-status-available");
       if (blockedAccountStatuses.has(status))
@@ -419,7 +892,7 @@
     if (!rows.childNodes.length) {
       const row = document.createElement("tr");
       const cell = document.createElement("td");
-      cell.colSpan = 7;
+      cell.colSpan = 8;
       if (directoryError) {
         cell.textContent = `平台账号读取失败，${safe(directoryError)}`;
         cell.className = "error";
@@ -436,6 +909,8 @@
       rows.append(row);
     }
     body.replaceChildren(rows);
+    updateWarehouseActionState(state);
+    updateWarehouseStatuses();
   }
   function renderStatus(raw) {
     let s;
@@ -447,23 +922,6 @@
       msg("插件状态格式无效。", "error");
       return;
     }
-    $("runtime").textContent = s.running
-      ? "正在恢复"
-      : !s.host_ready
-        ? "等待宿主存储连接"
-        : s.enabled
-          ? "自动恢复已启用"
-          : "自动恢复未启用";
-    $("runtime-status").textContent = safe(s.runtime_status) || "—";
-    $("next-run").textContent = s.enabled ? fmt(s.next_run) : "—";
-    $("last-run").textContent = fmt(s.last_run);
-    $("checked").textContent = Number.isFinite(s.checked)
-      ? String(s.checked)
-      : "—";
-    $("candidates").textContent = Number.isFinite(s.candidates)
-      ? String(s.candidates)
-      : "—";
-    $("last-error").textContent = safe(s.last_error || "");
     renderAccountStatuses(s);
     const rows = Array.isArray(s.history)
       ? s.history.slice().reverse().slice(0, 50)
@@ -475,8 +933,8 @@
       retry_later: "等待重试",
       pending: "待核验",
       skipped: "已跳过",
-      credentials_missing: "账号库缺少登录资料",
-      credentials_ambiguous: "账号库邮箱重复",
+      credentials_missing: "账号仓库缺少登录资料",
+      credentials_ambiguous: "账号仓库邮箱重复",
       identity_ambiguous: "宿主邮箱冲突",
       email_missing: "宿主账号缺少邮箱",
     };
@@ -507,39 +965,125 @@
       body.append(tr);
     }
   }
-  let polling = false;
   async function poll() {
-    if (polling) return;
-    polling = true;
-    try {
-      const r = await request("plugin.status", {}, 10000);
-      if (!r.result?.status_json) {
-        $("runtime").textContent =
-          safe(r.result?.message) || "请在插件管理中启用插件";
-        renderAccountStatuses({
-          platform_error: panel.hasSavedKey() ? $("runtime").textContent : "",
-        });
-        return;
+    if (pollRequest) return pollRequest;
+    pollRequest = (async () => {
+      try {
+        const r = await request("plugin.status", {}, 10000);
+        if (!r.result?.status_json) {
+          renderAccountStatuses({
+            platform_error: panel.hasSavedKey() ? safe(r.result?.message) || "请在插件管理中启用插件" : "",
+          });
+          return;
+        }
+        renderStatus(r.result.status_json);
+      } catch (e) {
+        renderAccountStatuses({ platform_error: e.message });
+      } finally {
+        pollRequest = null;
       }
-      renderStatus(r.result.status_json);
-    } catch (e) {
-      renderAccountStatuses({ platform_error: e.message });
-      if (!document.hidden) $("last-error").textContent = safe(e.message);
-    } finally {
-      polling = false;
-    }
+    })();
+    return pollRequest;
   }
 
   $("config").addEventListener("submit", (e) => e.preventDefault());
+  $("save-settings").addEventListener("click", () => void saveSettings());
+  for (const control of [...Object.values(c), $("login-disabled")]) {
+    control.addEventListener("input", markSettingsChanged);
+    control.addEventListener("change", markSettingsChanged);
+  }
   for (const tab of tabs) tab.addEventListener("click", () => selectTab(tab));
   tabList.addEventListener("keydown", navigateTabs);
   narrowLayout.addEventListener("change", updateNavigationLayout);
   updateNavigationLayout();
-  $("account-lines").addEventListener("input", resetImportPreview);
-  $("preview-import").addEventListener("click", showPreview);
-  window.addEventListener("pagehide", () => {
+  $("account-lines").addEventListener("input", resetImportMessage);
+  $("warehouse-rows").addEventListener("change", (event) => {
+    const checkbox = event.target.closest("[data-select-account]");
+    if (!checkbox || formBusy) return;
+    const account = savedAccounts[Number(checkbox.dataset.selectAccount)];
+    if (!account) return;
+    const key = emailKey(account.email);
+    if (checkbox.checked) warehouseSelection.add(key);
+    else warehouseSelection.delete(key);
+    warehouseCopyMessage("");
+    updateWarehouseSelection();
+  });
+  $("warehouse-select-page").addEventListener("change", (event) => {
+    if (formBusy) return;
+    const start = (pages.warehouse.page - 1) * pages.warehouse.size;
+    for (const account of savedAccounts.slice(start, start + pages.warehouse.size)) {
+      const key = emailKey(account.email);
+      if (event.target.checked) warehouseSelection.add(key);
+      else warehouseSelection.delete(key);
+    }
+    warehouseCopyMessage("");
+    updateWarehouseSelection();
+  });
+  $("select-warehouse-all").addEventListener("click", () => {
+    if (formBusy) return;
+    if (warehouseSelection.size === savedAccounts.length) warehouseSelection.clear();
+    else for (const account of savedAccounts) warehouseSelection.add(emailKey(account.email));
+    warehouseCopyMessage("");
+    updateWarehouseSelection();
+  });
+  $("copy-warehouse").addEventListener("click", (event) => {
+    const accounts = savedAccounts.filter((account) => warehouseSelection.has(emailKey(account.email)));
+    void copyWarehouse(accounts, event.currentTarget);
+  });
+  $("warehouse-rows").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-warehouse-action]");
+    if (!button || button.disabled || formBusy) return;
+    const account = savedAccounts[Number(button.dataset.accountIndex)];
+    if (!account) return;
+    if (button.dataset.warehouseAction === "reveal") toggleWarehouseCredentials(button, account);
+    else if (button.dataset.warehouseAction === "copy") void copyWarehouse([account], button);
+    else void runWarehouseAction(button.dataset.warehouseAction, account);
+  });
+  for (const id of ["platform-refresh", "warehouse-refresh"]) {
+    $(id).addEventListener("click", () => void runWarehouseAction("refresh"));
+  }
+  $("open-import").addEventListener("click", openImport);
+  $("confirm-import").addEventListener("click", confirmImport);
+  for (const id of ["close-import", "cancel-import"]) $(id).addEventListener("click", closeImport);
+  $("import-dialog").addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeImport();
+  });
+  for (const kind of ["warehouse", "platform"]) {
+    const renderPage = () => {
+      if (kind === "warehouse") renderAccounts();
+      else renderAccountStatuses(platformState);
+      $(`${kind}-table-area`).scrollTop = 0;
+    };
+    for (const [action, change] of [["prev", -1], ["next", 1]]) {
+      $(`${kind}-${action}`).addEventListener("click", () => {
+        if (formBusy || !pages[kind].ready) return;
+        pages[kind].page += change;
+        renderPage();
+      });
+    }
+    $(`${kind}-page-size`).addEventListener("change", (event) => {
+      const size = Number(event.target.value);
+      if (formBusy || !pageSizes.includes(size)) return;
+      pages[kind].size = size;
+      pages[kind].page = 1;
+      renderPage();
+    });
+  }
+  window.addEventListener("pagehide", (event) => {
     clearInterval(timer);
-
+    warehouseRevision += 1;
+    hideWarehouseCredentials();
+    warehouseSelection.clear();
+    if (!event.persisted) visibilityObserver.disconnect();
+    closeImport();
+  });
+  const visibilityObserver = new MutationObserver(() => {
+    if (panel.root.host.hidden) hideWarehouseCredentials();
+  });
+  visibilityObserver.observe(panel.root.host, { attributes: true, attributeFilter: ["hidden"] });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) hideWarehouseCredentials();
   });
   if (!hasBridge) {
     msg("请从 sub2api 插件管理页打开此配置。", "error");
@@ -550,7 +1094,16 @@
     apply,
     secrets,
     revealError,
-    setBusy: (busy) => { $("settings").disabled = busy; },
+    setBusy: (busy) => {
+      formBusy = busy;
+      $("settings").disabled = busy;
+      $("save-settings").disabled = busy;
+      $("account-lines").disabled = busy;
+      updateImportButton();
+      for (const kind of ["warehouse", "platform"]) updatePager(kind, pages[kind].total, pages[kind].ready);
+      updateWarehouseSelection();
+      updateWarehouseStatuses();
+    },
   });
   document.addEventListener("DOMContentLoaded", () => {
     poll();

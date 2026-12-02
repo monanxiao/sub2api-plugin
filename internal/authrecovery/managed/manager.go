@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iqguard/internal/authrecovery/config"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"iqguard/internal/authrecovery/config"
+	"iqguard/internal/authrecovery/recovery"
 )
 
 type Manager struct {
@@ -56,6 +58,19 @@ func (m *Manager) stop() {
 func (m *Manager) setStatus(s string) { m.statusMu.Lock(); m.status = s; m.statusMu.Unlock() }
 func (m *Manager) Status() string     { m.statusMu.Lock(); defer m.statusMu.Unlock(); return m.status }
 func (m *Manager) Prepare(ctx context.Context, c config.Config) (config.Config, error) {
+	return m.prepare(ctx, c, false)
+}
+
+// PrepareManual starts the worker without running its scheduled provisioning.
+func (m *Manager) PrepareManual(ctx context.Context, c config.Config) (config.Config, error) {
+	return m.prepare(ctx, c, true)
+}
+
+func workerStateDir(data string, c config.Config) string {
+	return filepath.Join(data, "jobs-by-connection-v1", recovery.ConnectionFingerprint(c))
+}
+
+func (m *Manager) prepare(ctx context.Context, c config.Config, manual bool) (config.Config, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -66,7 +81,7 @@ func (m *Manager) Prepare(ctx context.Context, c config.Config) (config.Config, 
 	}
 	b, _ := json.Marshal(c)
 	sum := sha256.Sum256(b)
-	digest := hex.EncodeToString(sum[:])
+	digest := fmt.Sprintf("%t:%x", manual, sum)
 	if m.cmd != nil && m.digest == digest {
 		select {
 		case <-m.done:
@@ -105,7 +120,7 @@ func (m *Manager) Prepare(ctx context.Context, c config.Config) (config.Config, 
 	if err := os.MkdirAll(data, 0700); err != nil {
 		return c, errors.New("无法创建插件私有运行目录")
 	}
-	assets := filepath.Join(data, "assets-0.3.0")
+	assets := filepath.Join(data, "assets-optional-proxy-v1")
 	if _, err := os.Stat(filepath.Join(assets, "managed.cjs")); err != nil {
 		stage, er := os.MkdirTemp(data, ".assets-")
 		if er != nil {
@@ -167,7 +182,7 @@ func (m *Manager) Prepare(ctx context.Context, c config.Config) (config.Config, 
 		return c, err
 	}
 	m.token = hex.EncodeToString(token[:])
-	payload := map[string]any{"listen_host": "127.0.0.1", "listen_port": 0, "worker_token": m.token, "admin_base_url": c.AdminBaseURL, "admin_api_key": c.AdminAPIKey, "headless": true, "timeout_seconds": c.LoginTimeoutSeconds, "cooldown_minutes": c.CooldownMinutes, "state_dir": filepath.Join(data, "jobs"), "accounts": []any{}, "imported_accounts": c.LoginAccounts}
+	payload := map[string]any{"listen_host": "127.0.0.1", "listen_port": 0, "worker_token": m.token, "admin_base_url": c.AdminBaseURL, "admin_api_key": c.AdminAPIKey, "headless": true, "timeout_seconds": c.LoginTimeoutSeconds, "cooldown_minutes": c.CooldownMinutes, "state_dir": workerStateDir(data, c), "accounts": []any{}, "imported_accounts": c.LoginAccounts, "manual_only": manual}
 	cmd := exec.Command(command, args...)
 	cmd.Dir = assets
 	cmd.Env = env

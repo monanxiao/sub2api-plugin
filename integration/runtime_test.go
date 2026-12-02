@@ -132,6 +132,9 @@ func TestSubprocessHandshakeBrokerAndForward(t *testing.T) {
 	if err := json.Unmarshal([]byte(health.GetStatusJson()), &initial); err != nil || initial.RuntimeID == "" || !initial.Login.Ready || initial.Login.Enabled {
 		t.Fatalf("combined runtime did not preserve legacy IQ configuration with login disabled: %s, %v", health.GetStatusJson(), err)
 	}
+	t.Run("iq-live-refresh", func(t *testing.T) {
+		verifyIQRefresh(t, ctx, transport, host, validation.NormalizedConfigJson, initial.RuntimeID, "refresh-sdk-fixture")
+	})
 	var manual map[string]any
 	if err := json.Unmarshal(validation.NormalizedConfigJson, &manual); err != nil {
 		t.Fatal(err)
@@ -172,6 +175,9 @@ func TestSubprocessHandshakeBrokerAndForward(t *testing.T) {
 		}
 	}
 	// Exercise the same authenticated config commands used by the sandbox UI,
+	t.Run("iq-refresh-after-detection", func(t *testing.T) {
+		verifyIQRefresh(t, ctx, transport, host, validation.NormalizedConfigJson, initial.RuntimeID, "refresh-after-detection")
+	})
 	// through a separate plugin process and the real HostService KV broker.
 	health, err = transport.Health(ctx, &pluginv1.HealthRequest{})
 	if err != nil {
@@ -305,4 +311,5 @@ func TestSubprocessHandshakeBrokerAndForward(t *testing.T) {
 	if status != 429 || body != "fixture-response" || !ended {
 		t.Fatal(status, body, ended)
 	}
+	t.Run("warehouse-login", func(t *testing.T) { verifyWarehouseLogin(t, transport) })
 }

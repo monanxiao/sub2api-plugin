@@ -32,10 +32,14 @@ type Plugin struct {
 	cancel               context.CancelFunc
 	managed              *managed.Manager
 	directory            platformDirectory
+	runtimeID            string
+	configured           bool
+	actionJobs           []*warehouseJob
+	actionReceipts       map[string]config.ActionCommand
 }
 
 func New() *Plugin {
-	p := &Plugin{cfg: config.Default(), stop: make(chan struct{}), state: recovery.State{History: []recovery.Record{}}, managed: managed.New()}
+	p := &Plugin{cfg: config.Default(), stop: make(chan struct{}), state: recovery.State{History: []recovery.Record{}}, managed: managed.New(), runtimeID: newWarehouseRuntimeID(), actionJobs: []*warehouseJob{}, actionReceipts: make(map[string]config.ActionCommand)}
 	p.runner = recovery.NewRunner(&hostStore{p: p})
 	go p.loop()
 	return p
@@ -98,17 +102,27 @@ func (p *Plugin) ValidateConfig(_ context.Context, r *pluginv1.ValidateConfigReq
 // ApplyConfig replaces the independently validated login settings. Reapplying the
 // same settings, including during IQ actions, leaves the scheduled scan in place.
 func (p *Plugin) ApplyConfig(c config.Config) {
+	c.ActionCommand = config.ActionCommand{}
 	p.mu.Lock()
+	wasConfigured := p.configured
+	p.configured = true
 	if p.closed || reflect.DeepEqual(p.cfg, c) {
 		p.mu.Unlock()
 		return
 	}
 	wasEnabled := p.cfg.Enabled
+	connectionChanged := p.cfg.AdminBaseURL != c.AdminBaseURL || p.cfg.AdminAPIKey != c.AdminAPIKey
 	directoryChanged := directoryConfigChanged(p.cfg, c)
 	if p.cancel != nil {
 		p.cancel()
 	}
 	p.cfg = c
+	if connectionChanged {
+		p.actionJobs = []*warehouseJob{}
+		if wasConfigured || p.state.AccountScope != recovery.ConnectionFingerprint(c) {
+			p.state.Accounts = nil
+		}
+	}
 	if directoryChanged {
 		p.directory.invalidate()
 		p.startDirectoryReadLocked(time.Now())
@@ -150,7 +164,12 @@ func (p *Plugin) Health(context.Context, *pluginv1.HealthRequest) (*pluginv1.Hea
 		x["next_run"] = p.next.Format(time.RFC3339)
 	}
 	x["runtime_status"] = p.managed.Status()
-	x["accounts"] = p.state.Accounts
+	x["runtime_id"] = p.runtimeID
+	x["action_jobs"] = p.actionJobs
+	x["accounts"] = []recovery.AccountProfile(nil)
+	if p.configured && p.state.AccountScope == recovery.ConnectionFingerprint(p.cfg) {
+		x["accounts"] = p.state.Accounts
+	}
 	p.directory.appendStatus(x)
 	b, _ := json.Marshal(x)
 	return &pluginv1.HealthResponse{Healthy: true, Message: "插件进程运行中；授权恢复状态见配置页", StatusJson: string(b)}, nil
@@ -202,10 +221,13 @@ func (p *Plugin) tick(now time.Time) {
 		defer p.mu.Unlock()
 		p.running = false
 		p.cancel = nil
+		if ctx.Err() != nil || p.closed {
+			return
+		}
 		// Publish an immutable copy; the next run may trim or append history.
 		p.state = p.runner.State
 		p.state.History = append([]recovery.Record{}, p.runner.State.History...)
-		if ctx.Err() == nil && err != nil {
+		if err != nil {
 			p.lastError = err.Error()
 		}
 		if p.cfg.Enabled && p.next.Before(time.Now()) {
@@ -239,6 +261,9 @@ func (s *hostStore) Load(ctx context.Context) (recovery.State, error) {
 	return state, nil
 }
 func (s *hostStore) Save(ctx context.Context, state recovery.State) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b, err := json.Marshal(state)
 	if len(b) > 240*1024 {
 		snapshot := state
@@ -259,8 +284,11 @@ func (s *hostStore) Save(ctx context.Context, state recovery.State) error {
 		return errors.New("保存恢复状态失败")
 	}
 	s.p.mu.Lock()
+	defer s.p.mu.Unlock()
+	if ctx.Err() != nil || s.p.closed || state.AccountScope != recovery.ConnectionFingerprint(s.p.cfg) {
+		return context.Canceled
+	}
 	s.p.state = state
 	s.p.state.History = append([]recovery.Record{}, state.History...)
-	s.p.mu.Unlock()
 	return nil
 }

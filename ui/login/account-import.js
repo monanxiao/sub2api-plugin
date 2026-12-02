@@ -110,8 +110,8 @@
 
   function parseLine(line) {
     const split = line.indexOf("|");
-    if (split < 0) throw new Error("缺少分隔账号与代理的 | 符号");
-    const login = line.slice(0, split);
+    const login = split < 0 ? line : line.slice(0, split);
+    const proxy = split < 0 ? "" : line.slice(split + 1).trim();
     const first = login.indexOf("----");
     const last = login.lastIndexOf("----");
     if (first < 0 || last < first + 4)
@@ -143,7 +143,7 @@
       email,
       password,
       totp_secret,
-      proxy: parseProxy(line.slice(split + 1).trim()),
+      ...(proxy ? { proxy: parseProxy(proxy) } : {}),
     };
   }
 

@@ -16,13 +16,16 @@ import (
 )
 
 type workerResult struct {
-	OK        bool   `json:"ok"`
-	AccountID int64  `json:"account_id"`
-	JobID     string `json:"job_id"`
-	Result    string `json:"result"`
-	Code      string `json:"code"`
-	Retryable bool   `json:"retryable"`
-	ProxyID   int64  `json:"proxy_id"`
+	RequestID string          `json:"request_id"`
+	Email     string          `json:"email"`
+	Profile   *AccountProfile `json:"profile"`
+	OK        bool            `json:"ok"`
+	AccountID int64           `json:"account_id"`
+	JobID     string          `json:"job_id"`
+	Result    string          `json:"result"`
+	Code      string          `json:"code"`
+	Retryable bool            `json:"retryable"`
+	ProxyID   int64           `json:"proxy_id"`
 }
 
 func workerCall(ctx context.Context, c config.Config, method, path string, payload any) (workerResult, error) {
@@ -101,7 +104,7 @@ func (r *Runner) finishLogin(ctx context.Context, c config.Config, a *API, x Acc
 		current, err := a.Get(ctx, x.ID)
 		if err == nil && current.Status == "active" && current.Schedulable && current.ErrorMessage == "" && current.TempReason == "" {
 			delete(r.State.Attempts, x.ID)
-			message := "已自动登录、提交 TOTP、完成 OAuth 授权并核验宿主账号状态"
+			message := "已通过宿主网络直连登录、提交 TOTP、完成 OAuth 授权并核验宿主账号状态"
 			if out.ProxyID > 0 {
 				message = fmt.Sprintf("已通过代理 #%d 自动登录、提交 TOTP 并完成 OAuth 授权，宿主状态核验通过", out.ProxyID)
 			}
@@ -138,6 +141,8 @@ func (r *Runner) finishLogin(ctx context.Context, c config.Config, a *API, x Acc
 		message = "账号代理已停用、过期或配置无效，已停止登录"
 	case "proxy_unavailable", "proxy_or_browser_unavailable":
 		message = "账号代理不可用或代理浏览器启动失败，未回退直连"
+	case "direct_login_unavailable":
+		message = "宿主网络直连失败或浏览器启动失败，请检查宿主网络和登录环境"
 	case "proxy_mismatch", "proxy_legacy_config":
 		message = "执行器代理配置与宿主账号不一致；请使用账号绑定代理或相同 proxy_id"
 	case "proxy_changed":

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
+	"iqguard/internal/config"
 )
 
 const (
@@ -62,6 +63,12 @@ func (p *Plugin) resetModelDirectoryLocked() {
 	if p.directoryCancel != nil {
 		p.directoryCancel()
 	}
+	p.directoryRunning, p.directoryCancel = false, nil
+	if p.directoryRefreshStatus == "running" {
+		p.directoryRefreshStatus = "failed"
+		p.clearDirectoryLocked()
+		p.directoryError = "账号目录刷新已取消，请重试"
+	}
 }
 
 func (p *Plugin) recordModelConfirmation(id int64, signature, identity [32]byte, model string, revision uint64, started time.Time, ready bool) {
@@ -112,27 +119,54 @@ func (p *Plugin) refreshDirectory() {
 		p.mu.Unlock()
 		return
 	}
+	read := p.beginDirectoryReadLocked(false)
+	p.mu.Unlock()
+	read()
+}
+
+// The caller reserves ownership under the mutex before starting network work.
+func (p *Plugin) beginDirectoryReadLocked(explicit bool) func() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	p.directoryRunning, p.directoryCancel = true, cancel
 	p.directorySequence++
 	host, cfg, revision := p.host, p.config, p.modelDirectoryRevision
 	sequence, offset := p.directorySequence, p.modelScanOffset
-	p.mu.Unlock()
+	if explicit {
+		p.directoryApplied = sequence
+	}
+	return func() {
+		defer cancel()
+		p.readDirectory(ctx, host, cfg, sequence, revision, offset, explicit)
+	}
+}
+
+func (p *Plugin) readDirectory(ctx context.Context, host pluginv1.HostServiceClient, cfg config.Config, sequence, revision uint64, offset int, explicit bool) {
 	defer func() {
-		cancel()
 		p.mu.Lock()
-		p.directoryRunning, p.directoryCancel = false, nil
-		if p.modelDirectoryRevision == revision {
-			p.directoryRefresh = time.Now()
+		defer p.mu.Unlock()
+		if p.modelDirectoryRevision != revision {
+			return
 		}
-		p.mu.Unlock()
+		p.directoryRunning, p.directoryCancel = false, nil
+		p.directoryRefresh = time.Now()
+		if explicit {
+			if ctx.Err() != nil {
+				p.clearDirectoryLocked()
+				p.directoryError = "账号目录刷新超时，请重试"
+			}
+			if p.directoryError != "" || p.directoryTotal == nil {
+				p.directoryRefreshStatus = "failed"
+			} else {
+				p.directoryRefreshStatus = "done"
+			}
+		}
 	}()
 
 	listCtx, listCancel := context.WithTimeout(ctx, 10*time.Second)
 	list, err := host.ListAccounts(listCtx, &pluginv1.ListAccountsRequest{Platform: "openai", AccountType: "oauth"})
 	listCancel()
 	p.mu.Lock()
-	if ctx.Err() != nil || p.modelDirectoryRevision != revision {
+	if ctx.Err() != nil || p.modelDirectoryRevision != revision || sequence < p.directoryApplied {
 		p.mu.Unlock()
 		return
 	}

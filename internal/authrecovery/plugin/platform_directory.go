@@ -82,21 +82,26 @@ func (p *Plugin) startDirectoryReadLocked(now time.Time) {
 		if p.closed || d.generation != generation {
 			return
 		}
-		d.cancel = nil
-		d.loading = false
-		d.next = time.Now().Add(time.Duration(c.IntervalSeconds) * time.Second)
-		if err != nil {
-			d.rows = nil
-			d.total = nil
-			d.lastError = err.Error()
-			return
-		}
-		total := len(rows)
-		d.rows = rows
-		d.total = &total
-		d.lastError = ""
-		d.lastRead = checkedAt
+		d.finishRead(rows, checkedAt, err, c.IntervalSeconds)
 	}()
+}
+
+func (d *platformDirectory) finishRead(rows []recovery.PlatformAccount, checkedAt time.Time, err error, intervalSeconds int) {
+	d.cancel = nil
+	d.loading = false
+	d.next = time.Now().Add(time.Duration(intervalSeconds) * time.Second)
+	if err != nil {
+		d.rows = nil
+		d.total = nil
+		d.lastRead = time.Time{}
+		d.lastError = err.Error()
+		return
+	}
+	total := len(rows)
+	d.rows = rows
+	d.total = &total
+	d.lastError = ""
+	d.lastRead = checkedAt
 }
 
 func (d *platformDirectory) appendStatus(status map[string]any) {

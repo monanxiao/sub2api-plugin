@@ -22,7 +22,7 @@ import (
 )
 
 const ID = "local.iq-guard"
-const Version = "0.3.12"
+const Version = "0.3.20"
 const Capability = "openai.oauth.outbound_transport.v1"
 
 type Record struct {
@@ -69,40 +69,44 @@ type ManualJob struct {
 }
 type Plugin struct {
 	pluginv1.UnimplementedTransportPluginServer
-	mu                     sync.Mutex
-	config                 config.Config
-	state                  State
-	broker                 *hcplugin.GRPCBroker
-	conn                   *grpc.ClientConn
-	host                   pluginv1.HostServiceClient
-	loaded                 bool
-	running                bool
-	clearing               bool
-	configured             bool
-	next                   time.Time
-	started                time.Time
-	lastError              string
-	cancel                 context.CancelFunc
-	stop                   chan struct{}
-	stopOnce               sync.Once
-	transport              *transport.Transport
-	probe                  func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config, config.Question) (string, error)
-	modelCheck             func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config) (string, error)
-	accountRows            []AccountRow
-	directoryTotal         *int
-	directoryError         string
-	directoryRefresh       time.Time
-	directoryRunning       bool
-	directoryCancel        context.CancelFunc
-	modelDirectoryRevision uint64
-	modelConfirmations     map[int64]modelConfirmation
-	directorySignatures    map[int64][32]byte
-	directorySequence      uint64
-	directoryApplied       uint64
-	modelScanOffset        int
-	currentJobID           string
-	runSource              string
-	runtimeID              string
+	mu                        sync.Mutex
+	config                    config.Config
+	state                     State
+	broker                    *hcplugin.GRPCBroker
+	conn                      *grpc.ClientConn
+	host                      pluginv1.HostServiceClient
+	loaded                    bool
+	running                   bool
+	clearing                  bool
+	configured                bool
+	next                      time.Time
+	started                   time.Time
+	lastError                 string
+	cancel                    context.CancelFunc
+	stop                      chan struct{}
+	stopOnce                  sync.Once
+	transport                 *transport.Transport
+	probe                     func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config, config.Question) (string, error)
+	modelCheck                func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config) (string, error)
+	accountRows               []AccountRow
+	directoryTotal            *int
+	directoryError            string
+	directoryRefresh          time.Time
+	directoryLastRead         time.Time
+	directoryRefreshRequestID string
+	directoryRefreshStatus    string
+	directoryRefreshReceipts  map[string]struct{}
+	directoryRunning          bool
+	directoryCancel           context.CancelFunc
+	modelDirectoryRevision    uint64
+	modelConfirmations        map[int64]modelConfirmation
+	directorySignatures       map[int64][32]byte
+	directorySequence         uint64
+	directoryApplied          uint64
+	modelScanOffset           int
+	currentJobID              string
+	runSource                 string
+	runtimeID                 string
 }
 
 type AccountView struct {
@@ -174,8 +178,8 @@ func New() *Plugin {
 }
 func (p *Plugin) Close() {
 	p.stopOnce.Do(func() {
-		close(p.stop)
 		p.mu.Lock()
+		close(p.stop)
 		p.resetModelDirectoryLocked()
 		if p.cancel != nil {
 			p.cancel()
@@ -242,6 +246,9 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *pluginv1.ApplyConfigRequest
 	if err != nil {
 		return &pluginv1.ApplyConfigResponse{Message: err.Error()}, nil
 	}
+	if c.RefreshRequestID != "" && c.RefreshRuntimeID == p.runtimeID {
+		return p.applyDirectoryRefresh(ctx, c), nil
+	}
 	if c.ClearRecordsRequestID != "" && c.ClearRecordsRuntimeID == p.runtimeID {
 		return p.applyRecordsClear(ctx, c), nil
 	}
@@ -256,6 +263,13 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *pluginv1.ApplyConfigRequest
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if c.RefreshRequestID != "" {
+		if p.configured {
+			return &pluginv1.ApplyConfigResponse{Message: "账号目录刷新请求不属于当前运行实例，请刷新页面后重试"}, nil
+		}
+		// A command saved by a previous process is inert at startup.
+		c.RefreshRequestID, c.RefreshRuntimeID = "", ""
+	}
 	if p.clearing {
 		return &pluginv1.ApplyConfigResponse{Message: "正在清空检测记录，请稍后重试"}, nil
 	}
@@ -275,8 +289,8 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *pluginv1.ApplyConfigRequest
 	if submit && c.Model != p.config.Model {
 		return &pluginv1.ApplyConfigResponse{Message: "请先保存并确认检测模型"}, nil
 	}
-	if submit && (p.running || ctx.Err() != nil) {
-		return &pluginv1.ApplyConfigResponse{Message: "已有检测任务运行中或请求已取消，未启动新任务"}, nil
+	if submit && (p.running || p.directoryRefreshStatus == "running" || ctx.Err() != nil) {
+		return &pluginv1.ApplyConfigResponse{Message: "已有检测任务或账号目录刷新正在运行，或请求已取消，未启动新任务"}, nil
 	}
 	previous := p.config
 	previous.ManualAccountIDs = nil
@@ -294,8 +308,12 @@ func (p *Plugin) ApplyConfig(ctx context.Context, r *pluginv1.ApplyConfigRequest
 		}
 		p.next = time.Time{}
 	}
-	if previous.Model != current.Model {
+	connectionChanged := previous.AdminBaseURL != current.AdminBaseURL || previous.AdminAPIKey != current.AdminAPIKey
+	if previous.Model != current.Model || connectionChanged {
 		p.resetModelDirectoryLocked()
+		if connectionChanged {
+			p.clearDirectoryLocked()
+		}
 		go p.refreshDirectory()
 	}
 	p.config = c
@@ -318,14 +336,14 @@ func (p *Plugin) manualJobSeenLocked(id string) bool {
 
 func (p *Plugin) checkManualRequest(ctx context.Context, c config.Config) error {
 	p.mu.Lock()
-	host, ready, busy := p.host, p.loaded, p.running || p.clearing
+	host, ready, busy := p.host, p.loaded, p.running || p.clearing || p.directoryRefreshStatus == "running"
 	revision := p.modelDirectoryRevision
 	p.mu.Unlock()
 	if host == nil || !ready {
 		return errors.New("HostService 未就绪，请先启用插件")
 	}
 	if busy {
-		return errors.New("已有检测任务运行中，请等待完成")
+		return errors.New("已有检测任务或账号目录刷新正在运行，请等待完成")
 	}
 	if c.DisableOnFailure && c.AdminAPIKey == "" {
 		return errors.New("请先保存自动停调度所需的管理密钥，或关闭自动停调度")
@@ -371,6 +389,15 @@ func (p *Plugin) TestConfig(ctx context.Context, r *pluginv1.TestConfigRequest) 
 	if err != nil {
 		return &pluginv1.TestConfigResponse{Message: err.Error()}, nil
 	}
+	if c.RefreshRequestID != "" {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		_, accepted := p.directoryRefreshReceipts[c.RefreshRequestID]
+		return &pluginv1.TestConfigResponse{
+			Success: accepted && c.RefreshRuntimeID == p.runtimeID,
+			Message: "账号目录刷新状态见账号库", StatusJson: p.statusJSONLocked(""),
+		}, nil
+	}
 	if c.ClearRecordsRequestID != "" {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -401,8 +428,8 @@ func (p *Plugin) TestConfig(ctx context.Context, r *pluginv1.TestConfigRequest) 
 	if c.DisableOnFailure && c.AdminAPIKey == "" {
 		return &pluginv1.TestConfigResponse{Message: "自动停调度已开启，请先保存管理密钥，或关闭自动停调度后再检测"}, nil
 	}
-	if p.running || p.clearing {
-		return &pluginv1.TestConfigResponse{Message: "已有检测任务运行中，请等待当前任务完成", StatusJson: p.statusJSONLocked("")}, nil
+	if p.running || p.clearing || p.directoryRefreshStatus == "running" {
+		return &pluginv1.TestConfigResponse{Message: "已有检测任务或账号目录刷新正在运行，请等待当前任务完成", StatusJson: p.statusJSONLocked("")}, nil
 	}
 	var nonce [16]byte
 	if ctx.Err() != nil {
@@ -432,6 +459,13 @@ func (p *Plugin) statusJSONLocked(jobID string) string {
 	}
 	x := map[string]any{"running": p.running, "enabled": p.config.Enabled, "last_run": p.state.LastRun, "last_error": p.lastError, "history": p.state.History, "quarantined": visible, "host_ready": p.host != nil && p.loaded, "hostname": hostname(), "directory_error": p.directoryError, "run_source": p.runSource, "current_job_id": p.currentJobID, "last_job_id": p.state.LastJobID, "last_job_source": p.state.LastJobSource, "last_job_status": p.state.LastJobStatus}
 	x["directory_total"] = p.directoryTotal
+	x["directory_loading"] = p.directoryRunning
+	x["directory_refresh_request_id"] = p.directoryRefreshRequestID
+	x["directory_refresh_status"] = p.directoryRefreshStatus
+	x["directory_last_read"] = ""
+	if !p.directoryLastRead.IsZero() {
+		x["directory_last_read"] = p.directoryLastRead.UTC().Format(time.RFC3339Nano)
+	}
 	rows := p.accountRowsLocked()
 	var ready []AccountView
 	var skipped []SkippedAccountView
@@ -567,6 +601,7 @@ func (p *Plugin) loop() {
 func (p *Plugin) clearDirectoryLocked() {
 	p.accountRows = nil
 	p.directoryTotal = nil
+	p.directoryLastRead = time.Time{}
 	p.directorySignatures = nil
 	p.modelConfirmations = nil
 	p.directoryError = "读取账号列表失败；请检查宿主服务与绑定"
@@ -575,6 +610,7 @@ func (p *Plugin) clearDirectoryLocked() {
 func (p *Plugin) cacheDirectoryLocked(r *pluginv1.ListAccountsResponse, now time.Time) {
 	total := len(r.Accounts)
 	p.directoryTotal = &total
+	p.directoryLastRead = now
 	p.accountRows = make([]AccountRow, 0, total)
 	signatures := make(map[int64][32]byte, total)
 	for _, a := range r.Accounts {
@@ -601,7 +637,7 @@ func (p *Plugin) cacheDirectoryLocked(r *pluginv1.ListAccountsResponse, now time
 func (p *Plugin) tick(now time.Time) {
 	p.mu.Lock()
 	c := p.config
-	if !c.Enabled || p.host == nil || !p.loaded || p.running || p.clearing {
+	if !c.Enabled || p.host == nil || !p.loaded || p.running || p.clearing || p.directoryRefreshStatus == "running" {
 		p.mu.Unlock()
 		return
 	}
@@ -768,7 +804,7 @@ func (p *Plugin) run(ctx context.Context, c config.Config, window string) error 
 	accounts, err := h.ListAccounts(queryCtx, &pluginv1.ListAccountsRequest{Platform: "openai", AccountType: "oauth"})
 	qcancel()
 	p.mu.Lock()
-	if ctx.Err() != nil || p.modelDirectoryRevision != revision {
+	if ctx.Err() != nil || p.modelDirectoryRevision != revision || sequence < p.directoryApplied {
 		p.mu.Unlock()
 		return context.Canceled
 	}

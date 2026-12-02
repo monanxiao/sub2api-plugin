@@ -57,7 +57,10 @@ function validateAuthURL(raw, config) {
 }
 async function browserLogin(chromium, config, login, authURL) {
   const auth = validateAuthURL(authURL, config);
-  const proxy = await openBrowserProxy(login.resolved_proxy);
+  // Only an explicit null selects direct login. A missing resolution fails closed.
+  const direct = login.resolved_proxy === null;
+  const proxy = direct ? null : await openBrowserProxy(login.resolved_proxy);
+  const networkError = direct ? "direct_login_unavailable" : "proxy_unavailable";
   let browser;
   try {
     browser = await chromium.launch({
@@ -65,15 +68,15 @@ async function browserLogin(chromium, config, login, authURL) {
       ...(config.executable_path
         ? { executablePath: config.executable_path }
         : {}),
-      proxy: proxy.settings,
+      ...(proxy ? { proxy: proxy.settings } : {}),
       args: [
-        "--proxy-bypass-list=<-loopback>",
+        direct ? "--no-proxy-server" : "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       ],
     });
   } catch {
-    await proxy.close();
-    throw new Failure("proxy_or_browser_unavailable", true);
+    await proxy?.close().catch(() => {});
+    throw new Failure(direct ? networkError : "proxy_or_browser_unavailable", true);
   }
   let code = "",
     failure,
@@ -142,13 +145,13 @@ async function browserLogin(chromium, config, login, authURL) {
       });
     } catch {
       if (failure) throw failure;
-      if (!code) throw new Failure("proxy_unavailable", true);
+      if (!code) throw new Failure(networkError, true);
     }
     if (
       initialResponse &&
       (initialResponse.status() === 407 || initialResponse.status() >= 500)
     )
-      throw new Failure("proxy_unavailable", true);
+      throw new Failure(networkError, true);
     while (Date.now() < deadline) {
       if (failure) throw failure;
       if (code) return { code, state: auth.state };
@@ -247,7 +250,7 @@ async function browserLogin(chromium, config, login, authURL) {
   } finally {
     if (context) await context.close().catch(() => {});
     await browser.close().catch(() => {});
-    await proxy.close().catch(() => {});
+    await proxy?.close().catch(() => {});
   }
 }
 module.exports = { browserLogin, validateAuthURL };

@@ -105,7 +105,8 @@ class Admin {
   }
   setAccountProxy(accountID, proxyID) {
     return this.call("PUT", `/api/v1/admin/accounts/${accountID}`, {
-      proxy_id: proxyID,
+      // The host update API clears a binding with 0; null leaves it unchanged.
+      proxy_id: proxyID === null ? 0 : proxyID,
     });
   }
   generate(proxyID) {
