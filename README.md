@@ -2,6 +2,8 @@
 
 gpt工具包是 sub2api 的合并插件（ID `local.iq-guard`，版本 `0.3.12`），提供智商检测、掉线巡检和 2FA 工具。
 
+联系作者QQ：2182133474
+
 [下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest) · [查看全部版本](https://github.com/monanxiao/sub2api-plugin/releases)
 
 ## 使用已发布版本
