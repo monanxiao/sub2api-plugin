@@ -12,7 +12,7 @@ from zipfile import BadZipFile, ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RELEASE = ROOT / "发布"
+RELEASE = ROOT / "releases"
 # DER SubjectPublicKeyInfo header for a 32-byte Ed25519 public key.
 ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
 

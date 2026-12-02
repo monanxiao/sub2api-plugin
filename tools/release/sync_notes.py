@@ -41,7 +41,7 @@ def sync_notes():
         print(f"Release {tag} is a draft. Skipping.")
         return
 
-    notes_path = ROOT / "发布" / "RELEASE_NOTES.md"
+    notes_path = ROOT / "releases" / "RELEASE_NOTES.md"
     notes = notes_path.read_text(encoding="utf-8")
     if release["body"] == notes:
         print(f"Release {tag} already has these notes.")

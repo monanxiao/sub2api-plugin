@@ -90,7 +90,7 @@ func TestCombinedPackageKeepsIQGuardIdentityAndSignsAllAssets(t *testing.T) {
 	f.write(t, "runtimes/windows-amd64/iqguard.exe", []byte("development binary"))
 	f.write(t, "login-worker/config.json", []byte("local config fixture"))
 	t.Chdir(f.root)
-	f.output = filepath.Join(f.root, "发布", "iq-guard-0.3.12.s2plugin")
+	f.output = filepath.Join(f.root, "releases", "iq-guard-0.3.12.s2plugin")
 	if err := run([]string{"-key", f.key}); err != nil {
 		t.Fatal(err)
 	}

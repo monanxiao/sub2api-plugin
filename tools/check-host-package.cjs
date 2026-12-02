@@ -6,7 +6,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const root = path.resolve(__dirname, "..");
 const { version } = JSON.parse(fs.readFileSync(path.join(root, "manifest.source.json"), "utf8"));
-const artifact = path.resolve(process.argv[2] || path.join(root, "发布", `iq-guard-${version}.s2plugin`));
+const artifact = path.resolve(process.argv[2] || path.join(root, "releases", `iq-guard-${version}.s2plugin`));
 const hostSource = process.argv[3] || process.env.SUB2API_SOURCE;
 const reference = hostSource
   ? path.resolve(hostSource, "backend/internal/service")

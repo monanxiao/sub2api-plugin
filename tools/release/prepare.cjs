@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '../..');
-const release = path.join(root, '发布');
+const release = path.join(root, 'releases');
 const { version } = JSON.parse(fs.readFileSync(path.join(root, 'manifest.source.json'), 'utf8'));
 const artifactName = `iq-guard-${version}.s2plugin`;
 const publisherName = 'publisher-config.yaml';

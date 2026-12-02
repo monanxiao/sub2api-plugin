@@ -133,6 +133,6 @@ docker compose restart sub2api
 
 二次开发需要具备 Go、Node.js / npm、前端开发和 Linux / Docker 运行环境的相关基础，并能自行处理依赖安装、代码修改和调试排错。日常使用请下载我们已签名发布的安装包。
 
-安装包、公钥配置和校验清单位于 [发布](发布/) 文件夹。详见 [签名与版本使用说明](docs/RELEASE.md)。
+安装包、公钥配置和校验清单位于 [releases](releases/) 文件夹。详见 [签名与版本使用说明](docs/RELEASE.md)。
 
 本地签名密钥、依赖缓存和开发运行文件不随源码提供。第三方来源及许可见 [THIRD_PARTY.md](THIRD_PARTY.md) 和 [LICENSE](LICENSE)。
