@@ -1,12 +1,12 @@
 # 智商检测使用说明
 
-智商检测是「gpt工具包」v0.3.12 的内置功能。它支持单账号或全量立即检测、定时检测，以及按整轮判题结果停止与恢复调度。安装包和发布者公钥位于「发布」文件夹，也可从 [GitHub Releases](https://github.com/monanxiao/sub2api-plugin/releases/latest) 按版本下载。详见 [合并插件安装说明](MERGED-PLUGIN.md)。
+智商检测是「gpt工具包」v0.3.12 的内置功能。它支持单账号或全量立即检测、定时检测，以及按整轮判题结果停止与恢复调度。请下载已发布的安装包并在 sub2api 后台上传。[插件安装说明](MERGED-PLUGIN.md#安装已发布版本)
 
 ## 安装与授权
 
 ### 信任签名
 
-将版本附件或 `发布/publisher-config.yaml` 合并到宿主实际生效的配置文件。Docker 容器默认使用 `/app/data/config.yaml`。
+将版本附件里的 `publisher-config.yaml` 合并到宿主实际生效的配置文件。Docker 容器默认使用 `/app/data/config.yaml`。[下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest)
 
 保留已有 `plugins` 字段及其他配置，避免重复 YAML 节点。若挂载 `./data:/app/data`，修改宿主机 `./data/config.yaml`。设置了 `CONFIG_FILE` 或 `DATA_DIR` 时以实际路径为准。然后在 Compose 目录重启服务：
 
@@ -144,22 +144,8 @@ Content-Type: application/json
 
 未知 JSON 404 不能仅凭状态码定性为权限或路由错误，插件会保留这种不确定性。不会把任意响应内容直接复制进错误，避免代理页面或接口回显中包含凭据。
 
-## 从源码构建
+## 二次开发
 
-在项目根目录使用 Go 1.25+、Node.js 22+、npm 和 tar 构建。发布时使用与 `publisher-config.yaml` 匹配的原智商检测签名密钥。
-
-Linux 或 macOS：
-
-```sh
-SIGNING_KEY=./.private/iqguard.ed25519 sh build.sh
-```
-
-Windows PowerShell：
-
-```powershell
-./build.ps1 -SigningKey ./.private/iqguard.ed25519
-```
-
-构建脚本检查 Go 测试和 vet，打包登录执行器、编译运行文件，在「发布」文件夹输出签名后的 `iq-guard-0.3.12.s2plugin`。仅编译构建时使用 `sh build.sh --build-only` 或 `./build.ps1 -BuildOnly`，跳过签名打包。版本发布步骤见 [GitHub 发布说明](RELEASE.md)。
+自行构建、签名和发布的环境要求见维护者指南。[维护者发布说明](RELEASE.md)
 
 源码包含宿主 SDK、测试和构建工具。详见 [第三方来源](../THIRD_PARTY.md)和[许可](../LICENSE)。

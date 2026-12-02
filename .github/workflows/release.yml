@@ -2,7 +2,13 @@ name: Publish plugin release
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
+    paths:
+      - '发布/RELEASE_NOTES.md'
+      - 'manifest.source.json'
+      - '.github/workflows/release.yml'
+      - 'tools/release/sync_notes.py'
   workflow_dispatch:
 
 permissions:
@@ -38,3 +44,17 @@ jobs:
             '发布/publisher-config.yaml' \
             '发布/CHECKSUMS.sha256'
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+  sync-release-notes:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Sync notes to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/sync_notes.py

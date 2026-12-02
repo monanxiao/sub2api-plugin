@@ -1,38 +1,54 @@
-# GitHub 版本发布
+# 维护者发布指南
 
-用户在 [Releases](https://github.com/monanxiao/sub2api-plugin/releases) 中选择版本，下载 `.s2plugin` 附件。README 提供最新版本入口和当前安装包直链。
+普通安装请从 GitHub Releases 下载 `.s2plugin`，配置发布者公钥后在 sub2api 后台上传。[插件安装说明](MERGED-PLUGIN.md#安装已发布版本)
 
-## 准备安装包
+自行修改、构建或发布插件时，请准备 Go 1.25+、Node.js 22+、npm、tar 和 Git，并具备构建签名、Linux/Docker 宿主配置及故障排查基础。
 
-发布文件统一放在项目的 `发布/` 文件夹：
+## 构建发布附件
 
-- `iq-guard-VERSION.s2plugin`：后台上传安装包。
-- `publisher-config.yaml`：发布者公钥配置。
-- `CHECKSUMS.sha256`：两个附件的校验清单。
-- `RELEASE_NOTES.md`：该版本的说明。
+先更新插件版本和 `发布/RELEASE_NOTES.md`，将 `SIGNING_KEY` 设为签名密钥的路径，再执行相应的构建命令。官方版本使用与根目录 `publisher-config.yaml` 匹配的原签名密钥。自行签名时，使用对应的发布者公钥配置，并让待安装的宿主信任该公钥。
 
-签名密钥保留在本地 `.private/`，不提交到 Git，也不上传 Release。
+在 Linux 或 macOS 上执行以下命令。
 
-发布附件按原始字节提交，避免不同系统的换行转换导致校验值变化。根目录的 `publisher-config.yaml` 是构建使用的公钥配置源，构建时复制到发布目录。
-
-先更新插件版本及发布说明，再使用原签名密钥构建：
-
-```powershell
-./build.ps1 -SigningKey ./.private/iqguard.ed25519
+```sh
+sh build.sh
 ```
 
-## 发布版本
-
-提交本次源码、发布文件和说明，创建与插件清单一致的版本标签后推送：
+在 Windows PowerShell 中执行以下命令。
 
 ```powershell
-git add .
-git commit -m "Release v0.3.12"
+./build.ps1
+```
+
+构建脚本运行 Go 测试和 vet，打包登录执行器、编译 Linux 运行文件并签名。仅构建时使用 `sh build.sh --build-only` 或 `./build.ps1 -BuildOnly`。
+
+发布文件位于 `发布/` 文件夹。
+
+- `iq-guard-VERSION.s2plugin` 是后台上传的安装包。
+- `publisher-config.yaml` 是发布者公钥配置，由构建脚本从根目录复制。
+- `CHECKSUMS.sha256` 记录两个下载附件的校验值。
+- `RELEASE_NOTES.md` 是版本说明。
+
+发布附件按原始字节提交，避免换行转换改变校验值。签名密钥保存在本地 `.private/`，切勿提交到 Git 或上传到 Release。
+
+## 发布新版本
+
+暂存并检查该版本的源码、发布文件和说明。使用新的版本号，确保标签、清单和安装包版本一致。以下命令从当前清单读取版本号。
+
+```powershell
+$version = (Get-Content -Raw -LiteralPath 'manifest.source.json' | ConvertFrom-Json).version
+$tag = "v$version"
+git diff --cached --stat
+git commit -m "Release $tag"
 git push origin main
-git tag -a v0.3.12 -m "gpt工具包 v0.3.12"
-git push origin v0.3.12
+git tag -a $tag -m "gpt工具包 $tag"
+git push origin $tag
 ```
 
-`.github/workflows/release.yml` 在收到 `v*` 标签时校验安装包，并将三个下载附件上传到同名 GitHub Release。上传完成后发布，用户即可在版本页点击下载。
+推送 `v*` 标签后，`.github/workflows/release.yml` 校验签名和附件，再上传到同名的 GitHub Release 草稿。附件齐全后，工作流发布该版本。
 
-发布失败时先查看仓库 Actions 的 `Publish plugin release` 运行记录；修复原因后重新运行失败任务。如果失败时已经生成未发布的草稿，先在 Releases 中确认并删除该草稿，再重跑。工作流不覆盖已有 Release；已发布的版本保持不变，后续修改使用新版本号。
+遇到发布失败，请查看仓库 Actions 的 `Publish plugin release` 运行记录。修复原因后重新运行失败任务。若失败时已生成草稿，先在 Releases 中确认并删除该草稿，再重跑。
+
+## 编辑已发布版本的说明
+
+在默认分支更新 `发布/RELEASE_NOTES.md` 后，工作流会将说明同步到清单对应的 GitHub Release。更新安装包或其他下载附件时，请发布新的版本和标签。

@@ -4,7 +4,15 @@ gpt工具包是 sub2api 的合并插件（ID `local.iq-guard`，版本 `0.3.12`�
 
 [下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest) · [查看全部版本](https://github.com/monanxiao/sub2api-plugin/releases)
 
-当前安装包：[iq-guard-0.3.12.s2plugin](https://github.com/monanxiao/sub2api-plugin/releases/download/v0.3.12/iq-guard-0.3.12.s2plugin)。本地安装包、发布者公钥配置和校验清单统一放在 [发布](发布/) 文件夹。
+## 使用已发布版本
+
+使用插件请直接下载 Releases 中已发布的 `.s2plugin` 安装包，按安装说明配置公钥并在 sub2api 后台上传。日常使用无需下载源码、安装开发环境或自行编译。
+
+1. 下载 [iq-guard-0.3.12.s2plugin](https://github.com/monanxiao/sub2api-plugin/releases/download/v0.3.12/iq-guard-0.3.12.s2plugin)。
+2. 首次安装时，下载同一版本附件中的 `publisher-config.yaml`，按下方「公钥配置」合并到宿主配置。已配置原智商检测公钥的宿主可继续使用。
+3. 在 sub2api「插件管理」上传安装包，启用插件及绑定，再到顶部「配置」填写管理地址和密钥。
+
+GitHub 的 `Source code` 压缩包供开发者使用；后台安装请选择 `.s2plugin` 附件。完整步骤见下方「使用教程」。
 
 ## 插件功能
 
@@ -119,8 +127,10 @@ docker compose restart sub2api
 
 完整安装与账号导入说明见 [安装与掉线巡检说明](docs/MERGED-PLUGIN.md)，检测规则和故障排查见 [智商检测说明](docs/PLUGIN.md)。
 
-本地签名密钥、依赖缓存和运行文件不属于源码交付；安装包只包含清单声明的 Linux 运行文件、界面与执行器资源。第三方来源及许可见 [THIRD_PARTY.md](THIRD_PARTY.md) 和 [LICENSE](LICENSE)。
+## 二次开发
 
+二次开发需要具备 Go、Node.js / npm、前端开发和 Linux / Docker 运行环境的相关基础，并能自行处理依赖安装、源码构建、插件签名和调试排错。源码构建与版本发布文档面向具备这些基础的开发者；使用插件请按上文下载已发布版本。
 
+开发者使用的发布文件位于 [发布](发布/) 文件夹。环境要求、构建签名和版本发布步骤见 [维护者发布指南](docs/RELEASE.md)。
 
-
+本地签名密钥、依赖缓存和开发运行文件不随源码提供。第三方来源及许可见 [THIRD_PARTY.md](THIRD_PARTY.md) 和 [LICENSE](LICENSE)。
