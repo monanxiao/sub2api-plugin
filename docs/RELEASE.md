@@ -11,7 +11,7 @@ plugins:
 
 已有 `plugins` 时，将上面的字段合并到现有配置，保留其他受信任的发布者。保存配置并重启 sub2api。已经信任该发布者的宿主可沿用现有配置。版本附件 `publisher-config.yaml` 也提供同一份公钥配置。
 
-## 安装已发布版本
+## 安装插件
 
 1. 从所选版本的附件区下载 `.s2plugin`。[版本下载](https://github.com/monanxiao/sub2api-plugin/releases)
 2. 配置公钥并重启后，在 sub2api「插件管理」上传 `.s2plugin`，启用插件及其 OpenAI OAuth 出站绑定。[安装与升级说明](MERGED-PLUGIN.md)
