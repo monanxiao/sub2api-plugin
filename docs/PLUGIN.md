@@ -6,7 +6,7 @@
 
 ### 信任签名
 
-将版本附件里的 `publisher-config.yaml` 合并到宿主实际生效的配置文件。Docker 容器默认使用 `/app/data/config.yaml`。[下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest)
+本项目发布的安装包已由维护者签名。首次安装时，将同一版本附件中的 `publisher-config.yaml` 合并到宿主实际生效的配置文件。已信任该发布者的宿主可沿用原公钥。Docker 容器默认使用 `/app/data/config.yaml`。[下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest)
 
 保留已有 `plugins` 字段及其他配置，避免重复 YAML 节点。若挂载 `./data:/app/data`，修改宿主机 `./data/config.yaml`。设置了 `CONFIG_FILE` 或 `DATA_DIR` 时以实际路径为准。然后在 Compose 目录重启服务：
 
@@ -146,6 +146,6 @@ Content-Type: application/json
 
 ## 二次开发
 
-自行构建、签名和发布的环境要求见维护者指南。[维护者发布说明](RELEASE.md)
+自行修改源码需要具备 Go、Node.js、Linux/Docker 宿主配置及故障排查基础。对已发布版本，直接使用随版本提供的安装包和发布者公钥配置。[签名与版本使用说明](RELEASE.md)
 
 源码包含宿主 SDK、测试和构建工具。详见 [第三方来源](../THIRD_PARTY.md)和[许可](../LICENSE)。

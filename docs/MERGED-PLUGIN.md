@@ -2,6 +2,8 @@
 
 gpt工具包提供智商检测、掉线巡检和本地 2FA 工具。请选择已发布的安装包，宿主版本范围为 `>=0.2.26 <0.3.0`，支持 Linux amd64 和 arm64。
 
+安装包已由我们完成签名，用户直接使用版本附件提供的 `publisher-config.yaml` 公钥配置。签名、打包和发布版本由我们负责，用户无需生成密钥或自行发布。安装只需公钥，签名私钥由我们保管。[签名与版本使用说明](RELEASE.md)
+
 ## 安装已发布版本
 
 1. 从版本的附件区下载 `.s2plugin` 安装包和 `publisher-config.yaml` 公钥配置。[下载最新版本](https://github.com/monanxiao/sub2api-plugin/releases/latest)
