@@ -326,20 +326,51 @@
           </ol>
         </section>
         <section>
-          <h3>检测规则</h3>
+          <h3>平台账号</h3>
+          <p>「刷新」使用已保存的共用管理地址和密钥，从宿主管理账号接口分页读取 OpenAI OAuth 账号，同步新增、更新和移除，并显示平台已有的套餐、套餐到期和用量。刷新只读取目录。原有检测结果按账号 ID 保留，已移除账号的历史仍可在「检测记录」查看。模型核验和发题在检测时执行。</p>
+          <figure>
+            <img src="iq/screenshots/01-platform-accounts.jpg" alt="平台账号页面" width="2259" height="1342" loading="lazy">
+          </figure>
+        </section>
+        <section>
+          <h3>推荐检测题目</h3>
+          <p>建议在「题目与答案」直接采用下方题目。将「题目」填为「摸糖果」，「判定规则」选「完全一致」，「答案」填 <code>21</code>。复制下方整段题干到「问题」，然后点击「保存」。</p>
+          <pre>一个黑色袋子里放有苹果味、桃子味和西瓜味三种糖果，每种口味都有圆形和五角星形。参赛者可以靠手感选择取出的形状，只有取出后才能知道口味。取出的糖果不放回。各类糖果的数量如下。
+
+形状     | 苹果味 | 桃子味 | 西瓜味
+圆形     | 7      | 9      | 8
+五角星形 | 7      | 6      | 4
+
+参赛者需要在活动前决定取出的糖果数目。最少取出多少颗糖果，才能保证手中同时有不同形状的苹果味和桃子味糖果？「圆形苹果味和五角星形桃子味」或「圆形桃子味和五角星形苹果味」任一组合都满足要求。
+
+只输出结果数值。</pre>
+          <figure>
+            <img src="iq/screenshots/02-questions-and-answers.jpg" alt="题目与答案页面" width="2224" height="1295" loading="lazy">
+            <figcaption>题目名称按上方说明填写「摸糖果」。</figcaption>
+          </figure>
+        </section>
+        <section>
+          <h3>检测设置</h3>
           <ul>
             <li>支持完全一致、包含标准答案和正则匹配；一轮通过条件与请求异常处理在「检测设置」中选择。</li>
             <li>开启「调度处理」后，未通过的账号按设置停止调度；由插件停止的账号检测通过后可恢复。</li>
             <li>停止定时检测后仍可手动检测。不可检测的账号会显示原因。</li>
             <li>「已跳过」表示上次未完成检测，具体原因显示在结果下方。模型列表未包含检测模型、模型核验失败或出站身份不可用时均可能跳过；限流、到期等当前不可检测原因显示在「说明」。</li>
           </ul>
+          <figure>
+            <img src="iq/screenshots/03-detection-settings.jpg" alt="检测设置页面" width="2254" height="1321" loading="lazy">
+          </figure>
+        </section>
+        <section>
+          <h3>检测记录</h3>
+          <p>在「巡检历史」查看单题判定、整轮结果、实际回答和标准答案，在「自动调度」查看停止或恢复调度的记录。</p>
+          <figure>
+            <img src="iq/screenshots/04-detection-records.jpg" alt="检测记录中的巡检历史" width="2257" height="1317" loading="lazy">
+          </figure>
         </section>
         <section>
           <h3>刷新与保存</h3>
-          <ul>
-            <li>「刷新」使用已保存的共用管理地址和密钥，从宿主管理账号接口分页读取 OpenAI OAuth 账号，同步新增、更新和移除，并显示平台已有的套餐、套餐到期和用量。刷新只读取目录。原有检测结果按账号 ID 保留，已移除账号的历史仍可在「检测记录」查看。模型核验和发题在检测时执行。</li>
-            <li>刷新和切换菜单保留未保存内容。各页「保存」会提交两项功能的当前设置。</li>
-          </ul>
+          <p>刷新和切换菜单保留未保存内容。各页「保存」会提交两项功能的当前设置。</p>
         </section>
       </section>
     </div>
@@ -615,6 +646,24 @@
                 </ol>
               </section>
               <section>
+                <h3>平台账号</h3>
+                <ul>
+                  <li>「刷新」使用已保存的共用连接，从宿主管理账号接口分页读取 OpenAI OAuth 账号，同步账号和关联状态，保留未保存的修改。</li>
+                  <li>「刷新」「查询套餐」「查询用量」均为只读，显示平台已有的套餐、到期及 5 小时、7 天用量。刷新直接更新列表，不显示额外提示；读取失败原因显示在列表中。</li>
+                  <li>切换菜单保留未保存内容。</li>
+                </ul>
+                <figure>
+                  <img src="login/screenshots/01-platform-accounts.jpg" alt="平台账号页面" width="2265" height="1338" loading="lazy">
+                </figure>
+              </section>
+              <section>
+                <h3>账号仓库</h3>
+                <p>已保存的仓库账号与平台账号按邮箱唯一匹配，两张列表均显示「已关联」。能匹配的新导入账号在保存前显示「待保存」，保存后立即更新。邮箱重复或冲突时保持未关联。</p>
+                <figure>
+                  <img src="login/screenshots/02-account-warehouse.jpg" alt="账号仓库页面" width="2264" height="1321" loading="lazy">
+                </figure>
+              </section>
+              <section>
                 <h3>账号仓库导入格式</h3>
                 <p>每行一个账号：</p>
                 <pre>邮箱----密码----TOTP原始密钥
@@ -622,16 +671,24 @@
                 <ul>
                   <li>TOTP 填原始 Base32 密钥；代理可选，不填则直连，也支持带协议的代理 URL。</li>
                   <li>重复导入同一邮箱会更新资料。敏感信息默认隐藏，可按行显示、复制或批量复制。</li>
-                  <li>已保存的仓库账号与平台账号按邮箱唯一匹配，两张列表均显示「已关联」。能匹配的新导入账号在保存前显示「待保存」，保存后立即更新。邮箱重复或冲突时保持未关联。</li>
                 </ul>
+                <figure>
+                  <img src="login/screenshots/03-bulk-import.jpg" alt="账号仓库的批量导入窗口" width="2141" height="1264" loading="lazy">
+                </figure>
               </section>
               <section>
-                <h3>刷新与查询</h3>
-                <ul>
-                  <li>「刷新」使用已保存的共用连接，从宿主管理账号接口分页读取 OpenAI OAuth 账号，同步账号和关联状态，保留未保存的修改。</li>
-                  <li>「刷新」「查询套餐」「查询用量」均为只读，显示平台已有的套餐、到期及 5 小时、7 天用量。刷新直接更新列表，不显示额外提示；读取失败原因显示在列表中。</li>
-                  <li>切换菜单保留未保存内容。</li>
-                </ul>
+                <h3>巡检设置</h3>
+                <p>在「巡检设置」配置巡检间隔、同一账号重试冷却、最多尝试次数，以及接口和登录超时。点击「保存」应用设置。</p>
+                <figure>
+                  <img src="login/screenshots/04-inspection-settings.jpg" alt="巡检设置页面" width="2256" height="1316" loading="lazy">
+                </figure>
+              </section>
+              <section>
+                <h3>巡检记录</h3>
+                <p>在「巡检记录」查看登录结果、尝试次数和说明。</p>
+                <figure>
+                  <img src="login/screenshots/05-inspection-records.jpg" alt="巡检记录页面" width="2266" height="1338" loading="lazy">
+                </figure>
               </section>
               <section>
                 <h3>登录与账号状态</h3>

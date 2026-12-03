@@ -93,6 +93,8 @@ fieldset {
 .usage-guide p, .usage-guide ol, .usage-guide ul { margin: 0; }
 .usage-guide ol, .usage-guide ul { padding-inline-start: 1.5em; }
 .usage-guide li + li { margin-top: 6px; }
+.usage-guide figure { margin: 8px 0 0; }
+.usage-guide figure img { display: block; max-width: 100%; height: auto; }
 .usage-guide pre { margin: 8px 0; padding: 10px; border: 1px solid #cbd5e1; border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.7 ui-monospace, Consolas, monospace; }
 [role="tabpanel"] {
   padding: 18px;
