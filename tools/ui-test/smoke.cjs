@@ -237,13 +237,23 @@ const server = http.createServer((req, res) => {
   }
   const asset = req.url.startsWith(assetPath) ? req.url.slice(assetPath.length) : '';
   if (!['index.html', 'app.js', 'style.css', 'iq/app.js', 'iq/style.css', 'login/account-import.js',
-    'login/app.js', 'login/style.css', 'totp/totp.js', 'totp/app.js', 'totp/style.css'].includes(asset)) {
+    'login/app.js', 'login/style.css', 'totp/totp.js', 'totp/app.js', 'totp/style.css',
+    'iq/screenshots/01-platform-accounts.jpg', 'iq/screenshots/02-questions-and-answers.jpg',
+    'iq/screenshots/03-detection-settings.jpg', 'iq/screenshots/04-detection-records.jpg',
+    'login/screenshots/01-platform-accounts.jpg', 'login/screenshots/02-account-warehouse.jpg',
+    'login/screenshots/03-bulk-import.jpg', 'login/screenshots/04-inspection-settings.jpg',
+    'login/screenshots/05-inspection-records.jpg'].includes(asset)) {
     res.writeHead(404).end();
     return;
   }
-  const contentType = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript' }[path.extname(asset)];
+  const contentType = {
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.jpg': 'image/jpeg',
+  }[path.extname(asset)];
   res.writeHead(200, {
-    'Content-Type': `${contentType}; charset=utf-8`,
+    'Content-Type': contentType,
     'Content-Security-Policy': csp,
     'X-Frame-Options': 'SAMEORIGIN',
     'Cross-Origin-Resource-Policy': 'cross-origin',
@@ -293,6 +303,15 @@ async function assertSidebarLeftAligned(module) {
   }));
   for (const { label, actual, expected } of positions) {
     assert.ok(Math.abs(actual - expected) < 1, `${label} should align with the menu button's left padding`);
+  }
+}
+
+async function assertHelpScreenshots(panel, expectedCount) {
+  const images = panel.getByRole('img');
+  assert.equal(await images.count(), expectedCount);
+  for (const image of await images.all()) {
+    await image.scrollIntoViewIfNeeded();
+    await image.evaluate((element) => element.decode());
   }
 }
 
@@ -609,7 +628,8 @@ async function run() {
     assert.equal(await page.evaluate(() => window.saved.length), 0);
     assert.equal(await iq.getByRole('tab').last().innerText(), '使用说明');
     await helpTab(iq).click();
-    await helpPanel(iq).getByRole('heading', { name: '设置题目与答案', exact: true }).waitFor();
+    await helpPanel(iq).getByRole('heading', { name: '推荐检测题目', exact: true }).waitFor();
+    await assertHelpScreenshots(helpPanel(iq), 4);
     await helpTab(iq).press('Home');
     assert.equal(await iq.getByRole('tab', { name: '平台账号', exact: true, selected: true }).count(), 1);
     await select(iq, '检测设置');
@@ -672,6 +692,7 @@ async function run() {
     await importedAccount.waitFor();
     await helpTab(login).click();
     await helpPanel(login).getByRole('heading', { name: '账号仓库导入格式', exact: true }).waitFor();
+    await assertHelpScreenshots(helpPanel(login), 5);
     await select(login, '账号仓库');
     assert.equal(await importedAccount.isVisible(), true);
     assert.equal(await page.evaluate(() => window.requests.filter(({ type }) => type === 'config.save').length), 0);
