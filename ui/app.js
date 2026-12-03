@@ -379,8 +379,15 @@
 
   async function request(module, type, payload, timeout) {
     switch (type) {
-      case 'iq.command':
       case 'iq.refresh':
+      case 'login.refresh': {
+        if (module !== (type === 'iq.refresh' ? 'iq' : 'login')) throw new Error('不支持此配置页操作。');
+        return serialize(async () => {
+          const { result } = await ask('config.test', {}, timeout);
+          return { result: moduleStatus(result, module) };
+        });
+      }
+      case 'iq.command':
         if (module !== 'iq') throw new Error('不支持此配置页操作。');
         return serialize(async () => {
           const { config } = await ask('config.load');
@@ -389,13 +396,10 @@
             select(element('tab-config'));
             throw new Error('请先确认并保存共用连接。');
           }
-          const command = type === 'iq.refresh' ? { refresh_request_id: payload.refresh_request_id,
-            refresh_runtime_id: payload.refresh_runtime_id } : payload;
-          return ask('config.save', { config: { ...clearOperations(saved.iq), ...command,
+          return ask('config.save', { config: { ...clearOperations(saved.iq), ...payload,
             auto_login: clearLoginOperations(saved.login), connection: saved.connection } }, timeout);
         });
       case 'login.command':
-      case 'login.refresh':
         if (module !== 'login') throw new Error('不支持此配置页操作。');
         return serialize(async () => {
           const { config } = await ask('config.load');
@@ -404,18 +408,15 @@
             select(element('tab-config'));
             throw new Error('请先确认并保存共用连接。');
           }
-          const refresh = type === 'login.refresh';
           const accounts = Array.isArray(saved.login.login_accounts) ? saved.login.login_accounts.filter((account) =>
             typeof account?.email === 'string' && account.email.trim().toLowerCase() === String(payload.action_email || '').trim().toLowerCase()) : [];
-          if ((!refresh && (accounts.length !== 1 || loginAccountSnapshot(accounts[0]) !== loginAccountSnapshot(payload.expected_account))) ||
+          if ((accounts.length !== 1 || loginAccountSnapshot(accounts[0]) !== loginAccountSnapshot(payload.expected_account)) ||
               JSON.stringify(connectionFrom(saved.connection)) !== JSON.stringify(storedConnection)) {
             const error = new Error('账号资料或共用连接已变更，请重新加载页面后重试。');
             error.commandRejected = true;
             throw error;
           }
-          const command = refresh ? { action_request_id: payload.action_request_id,
-            action_runtime_id: payload.action_runtime_id, action_type: 'refresh' } :
-            Object.fromEntries(loginOperationFields.map((name) => [name, payload[name]]));
+          const command = Object.fromEntries(loginOperationFields.map((name) => [name, payload[name]]));
           return ask('config.save', { config: { ...clearOperations(saved.iq),
             auto_login: { ...clearLoginOperations(saved.login), ...command }, connection: saved.connection } }, timeout);
         });

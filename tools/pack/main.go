@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultPackage   = "./releases/iq-guard-0.3.20.s2plugin"
+	defaultPackage   = "./releases/iq-guard-0.3.23.s2plugin"
 	defaultPublisher = "./publisher-config.yaml"
 	manifestName     = "manifest.json"
 	signatureName    = "signature.json"

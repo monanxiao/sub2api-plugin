@@ -208,12 +208,19 @@ td { min-width: 65px; max-width: 240px; }
 td.response { min-width: 120px; white-space: pre-wrap; }
 td.record-time { white-space: nowrap; }
 td.empty { color: var(--muted); }
-.detect-table { min-width: 520px; }
+.detect-table { min-width: 1120px; }
 .detect-table td { min-width: 0; vertical-align: middle; }
 .detect-table th:last-child, .detect-row-action { width: 1%; text-align: end; white-space: nowrap; }
+.detect-table th { z-index: 2; }
+.detect-table th:last-child, .detect-row-action { position: sticky; inset-inline-end: 0; }
+.detect-table th:last-child { z-index: 3; box-shadow: -1px 0 var(--line); }
+.detect-row-action { z-index: 1; background: var(--surface); box-shadow: -1px 0 var(--line); }
 .detect-account-name { font-weight: 620; }
+.detect-account-plan { white-space: nowrap; }
 .detect-row-reason { color: var(--muted); }
-.account-state { display: inline-block; padding: 2px 7px; border-radius: 5px; color: var(--muted); background: var(--surface-soft); font-weight: 620; }
+.detect-table .detect-account-usage { min-width: 105px; }
+.detect-table .detect-check-reason { display: block; min-width: 150px; max-width: 260px; margin-top: 4px; color: var(--muted); font-size: .8rem; font-weight: 400; line-height: 1.5; }
+.account-state { display: inline-block; white-space: nowrap; padding: 2px 7px; border-radius: 5px; color: var(--muted); background: var(--surface-soft); font-weight: 620; }
 .account-state[data-state='normal'] { color: var(--accent); background: var(--accent-soft); }
 .account-state:is([data-state='degraded'], [data-state='abnormal'], [data-state='check_error']) { color: var(--danger); background: var(--danger-soft); }
 .account-state:is([data-state='rate_limited'], [data-state='overloaded'], [data-state='expired'], [data-state='model_unavailable']) { color: var(--warn); background: var(--warn-soft); }
@@ -226,10 +233,6 @@ td.empty { color: var(--muted); }
   .plugin-tabs [role='tab'] { padding-inline: 9px; }
   .detect-table th, .detect-table td { padding-inline: 5px; }
   .detect-table .record-time { white-space: normal; }
-  .detect-table th { z-index: 2; }
-  .detect-table th:last-child, .detect-row-action { position: sticky; inset-inline-end: 0; }
-  .detect-table th:last-child { z-index: 3; }
-  .detect-row-action { z-index: 1; background: var(--surface); box-shadow: -1px 0 var(--line); }
   .detect-account-button { padding-inline: 6px; min-width: 48px; }
   .account-state { padding-inline: 4px; }
 }

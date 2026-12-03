@@ -32,6 +32,7 @@ type Plugin struct {
 	cancel               context.CancelFunc
 	managed              *managed.Manager
 	directory            platformDirectory
+	platformRefreshedAt  string
 	runtimeID            string
 	configured           bool
 	actionJobs           []*warehouseJob
@@ -119,6 +120,7 @@ func (p *Plugin) ApplyConfig(c config.Config) {
 	p.cfg = c
 	if connectionChanged {
 		p.actionJobs = []*warehouseJob{}
+		p.platformRefreshedAt = ""
 		if wasConfigured || p.state.AccountScope != recovery.ConnectionFingerprint(c) {
 			p.state.Accounts = nil
 		}
@@ -166,6 +168,7 @@ func (p *Plugin) Health(context.Context, *pluginv1.HealthRequest) (*pluginv1.Hea
 	x["runtime_status"] = p.managed.Status()
 	x["runtime_id"] = p.runtimeID
 	x["action_jobs"] = p.actionJobs
+	x["platform_refreshed_at"] = p.platformRefreshedAt
 	x["accounts"] = []recovery.AccountProfile(nil)
 	if p.configured && p.state.AccountScope == recovery.ConnectionFingerprint(p.cfg) {
 		x["accounts"] = p.state.Accounts

@@ -146,6 +146,10 @@ func parseSettings(raw []byte) (settings, error) {
 	}
 	delete(iq, "auto_login")
 	delete(iq, "connection")
+	// Refresh now uses TestConfig and generates its receipt in the running process.
+	// Old versions persisted these one-time fields; they are not saved settings.
+	delete(iq, "refresh_request_id")
+	delete(iq, "refresh_runtime_id")
 	if connection.AdminBaseURL == "" {
 		connection.AdminBaseURL = iqconfig.Default().AdminBaseURL
 	}

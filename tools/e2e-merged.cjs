@@ -13,6 +13,11 @@ const seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 const direct = process.argv.includes("--direct");
 const proxyID = direct ? null : 5;
 const { version } = require("../manifest.source.json");
+const iqAccounts = [
+  { id: 42, name: "rate-limited management fixture", platform: "openai", type: "oauth", status: "active",
+    schedulable: true, rate_limit_reset_at: "2099-01-01T00:00:00Z" },
+  { id: 43, name: "model-unconfirmed management fixture", platform: "openai", type: "oauth", status: "active", schedulable: true },
+];
 let origin, proxy, account, creates = 0, applies = 0, exchanges = 0, proxyAPIRequests = 0;
 const steps = [];
 const server = http.createServer(async (req, res) => {
@@ -34,7 +39,10 @@ const server = http.createServer(async (req, res) => {
     let raw = ""; for await (const b of req) raw += b;
     const body = raw ? JSON.parse(raw) : null;
     const proxyDTO = () => ({id:5, protocol:"http", host:"127.0.0.1", port:proxy.port, status:"active", username:"fixture-proxy-user", password:"fixture-proxy-password"});
-    if (req.method === "GET" && u.pathname === "/api/v1/admin/accounts") return ok({page:1, pages:1, total:account ? 1 : 0, items:account ? [account] : []});
+    if (req.method === "GET" && u.pathname === "/api/v1/admin/accounts") {
+      const items = [...(account ? [account] : []), ...iqAccounts];
+      return ok({page:1, pages:1, total:items.length, items});
+    }
     if (u.pathname.startsWith("/api/v1/admin/proxies")) {
       proxyAPIRequests++;
       assert.ok(!direct, "direct login called a proxy management endpoint");
@@ -111,7 +119,7 @@ function run(driver, binary, config, status, env, extraArgs = []) {
     const directoryRaw=fs.readFileSync(directoryStatus,"utf8");
     assert.ok(!directoryRaw.includes("fixture-private-platform-token"));
     const directorySnapshot=JSON.parse(directoryRaw).auto_login;
-    assert.equal(directorySnapshot.platform_total,1);
+    assert.equal(directorySnapshot.platform_total,3);
     assert.equal(directorySnapshot.platform_accounts[0].id,7);
     assert.equal(directorySnapshot.platform_accounts[0].auth_status,"auth_error");
     assert.equal(directorySnapshot.platform_accounts[0].login_available,false);
@@ -128,7 +136,7 @@ function run(driver, binary, config, status, env, extraArgs = []) {
       for(const secret of [seed,"fixture-password","fixture-at","fixture-rt","fixture-proxy-password"]) assert.ok(!output.includes(secret),"secret present in driver output");
       const snapshot=JSON.parse(fs.readFileSync(statusPath,"utf8"));
       assert.equal(snapshot.enabled,false); assert.equal(snapshot.auto_login.enabled,true);
-      assert.equal(snapshot.last_job_status,"done"); assert.equal(snapshot.auto_login.checked,1);
+      assert.equal(snapshot.last_job_status,"done"); assert.equal(snapshot.auto_login.checked,3);
       assert.equal(snapshot.auto_login.accounts[0].plan_type,"plus");
       assert.equal(snapshot.auto_login.accounts[0].subscription_expires_at,"2027-02-01T00:00:00.000Z");
       assert.notEqual(snapshot.auto_login.accounts[0].subscription_expires_at,snapshot.auto_login.accounts[0].token_expires_at);

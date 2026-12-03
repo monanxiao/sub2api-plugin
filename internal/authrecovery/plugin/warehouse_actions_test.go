@@ -3,7 +3,6 @@ package plugin
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,8 +15,9 @@ import (
 )
 
 func TestWarehouseActionUsesSavedAccountAndRunsOnce(t *testing.T) {
-	const accountJSON = `{"id":7,"platform":"openai","type":"oauth","status":"active","schedulable":true,"credentials":{"email":"one@example.test","chatgpt_account_id":"acct-one","chatgpt_user_id":"user-one","plan_type":"free","subscription_expires_at":"2027-01-02","access_token":"fixture-account-access"}}`
+	const accountJSON = `{"id":7,"platform":"openai","type":"oauth","status":"active","schedulable":true,"credentials":{"email":"one@example.test","chatgpt_account_id":"acct-one","chatgpt_user_id":"user-one","plan_type":"free","subscription_expires_at":"2027-01-02","access_token":"fixture-account-access"},"extra":{"codex_5h_used_percent":42,"codex_7d_used_percent":0,"codex_usage_updated_at":"2026-11-01T03:04:05Z","secret":"fixture-platform-secret"}}`
 	var usageRequests atomic.Int32
+	var manualRead atomic.Bool
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,10 +28,10 @@ func TestWarehouseActionUsesSavedAccountAndRunsOnce(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v1/admin/accounts":
-			writePlatformPage(w, 1, 1, 1, "["+accountJSON+"]")
-		case "/api/v1/admin/accounts/7":
-			fmt.Fprint(w, `{"code":0,"data":`+accountJSON+`}`)
-		case "/api/v1/admin/openai/accounts/7/quota":
+			if !manualRead.Load() {
+				writePlatformPage(w, 1, 1, 1, "["+accountJSON+"]")
+				return
+			}
 			usageRequests.Add(1)
 			select {
 			case entered <- struct{}{}:
@@ -39,7 +39,7 @@ func TestWarehouseActionUsesSavedAccountAndRunsOnce(t *testing.T) {
 			}
 			select {
 			case <-release:
-				fmt.Fprintf(w, `{"code":0,"data":{"account_id":"acct-one","user_id":"user-one","plan_type":"plus","fetched_at":%d,"rate_limit":{"primary_window":{"limit_window_seconds":18000,"used_percent":42},"secondary_window":{"limit_window_seconds":604800,"used_percent":0}},"secret":"fixture-upstream-secret"}}`, time.Now().Unix())
+				writePlatformPage(w, 1, 1, 1, "["+accountJSON+"]")
 			case <-r.Context().Done():
 			}
 		default:
@@ -54,6 +54,8 @@ func TestWarehouseActionUsesSavedAccountAndRunsOnce(t *testing.T) {
 	base.AdminBaseURL, base.AdminAPIKey = srv.URL, "fixture-key"
 	base.LoginAccounts = []config.LoginAccount{{Email: "ONE@example.test", Password: "fixture-password"}, {Email: "two@example.test"}}
 	p.ApplyConfig(base)
+	waitForPlatformHealth(t, p, func(v platformHealthView) bool { return v.Total != nil && !v.Loading })
+	manualRead.Store(true)
 	p.mu.Lock()
 	p.ready = true
 	p.mu.Unlock()
@@ -96,12 +98,13 @@ func TestWarehouseActionUsesSavedAccountAndRunsOnce(t *testing.T) {
 
 	job, statusJSON := waitForWarehouseJob(t, p)
 	if job.RequestID != cmd.RequestID || job.Email != cmd.Email || job.Action != "usage" || job.Status != "done" ||
-		job.Result == nil || job.Result.Profile == nil || job.Result.Profile.PlanType != "plus" || job.Result.Profile.SubscriptionExpiresAt != "" ||
+		job.Result == nil || job.Result.Profile == nil || job.Result.Profile.PlanType != "" || job.Result.Profile.SubscriptionExpiresAt != "" ||
+		job.Result.Profile.StatusSource != "host_usage" || job.Result.Profile.AccountStatus != "" ||
 		job.Result.Usage == nil || job.Result.Usage.FiveHour == nil || *job.Result.Usage.FiveHour.Utilization != 42 ||
-		job.Result.Usage.SevenDay == nil || *job.Result.Usage.SevenDay.Utilization != 0 {
+		job.Result.Usage.SevenDay == nil || *job.Result.Usage.SevenDay.Utilization != 0 || job.Result.Usage.CheckedAt != "2026-11-01T03:04:05Z" {
 		t.Fatalf("unexpected action result: %s", statusJSON)
 	}
-	for _, secret := range []string{"fixture-upstream-secret", "fixture-account-access", "fixture-password", "fixture-key"} {
+	for _, secret := range []string{"fixture-platform-secret", "fixture-account-access", "fixture-password", "fixture-key"} {
 		if strings.Contains(statusJSON, secret) {
 			t.Fatal("account action published a credential")
 		}

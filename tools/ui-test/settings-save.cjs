@@ -103,7 +103,7 @@ async function testSettingsSave(browser, origin, errors, { collectBrowserErrors,
     const editedQuestion = { name: '问答保存回归', prompt: '请回答三加五等于几。', answer: '8', match: 'contains', case_sensitive: true };
 
     assert.deepEqual((await iq.getByRole('tab').allTextContents()).map((label) => label.trim()),
-      ['账号库', '题目与答案', '检测设置', '检测记录', '使用说明']);
+      ['平台账号', '题目与答案', '检测设置', '检测记录', '使用说明']);
     await questionTab.click();
     await model.fill(editedModel);
     await name.fill(editedQuestion.name);
@@ -186,7 +186,7 @@ async function testSettingsSave(browser, origin, errors, { collectBrowserErrors,
     assert.deepEqual(detectionSave.questions, [editedQuestion]);
     assert.equal(await detectionTab.getAttribute('aria-selected'), 'true');
     assert.equal(await detectionInterval.getAttribute('aria-invalid'), null);
-    for (const label of ['账号库', '检测记录', '使用说明']) {
+    for (const label of ['平台账号', '检测记录', '使用说明']) {
       await tab(iq, label).click();
       assert.equal(await footer(iq).isVisible(), false, `Unexpected save bar on ${label}`);
     }

@@ -23,10 +23,13 @@ import (
 
 type hostFixture struct {
 	pluginv1.UnimplementedHostServiceServer
-	mu       sync.Mutex
-	stored   []byte
-	other    map[string][]byte
-	accounts []*pluginv1.AccountInfo
+	mu             sync.Mutex
+	stored         []byte
+	other          map[string][]byte
+	accounts       []*pluginv1.AccountInfo
+	directoryReads int
+	adminReads     int
+	storageWrites  int
 }
 
 func (h *hostFixture) KVGet(_ context.Context, req *pluginv1.KVGetRequest) (*pluginv1.KVGetResponse, error) {
@@ -42,6 +45,7 @@ func (h *hostFixture) KVGet(_ context.Context, req *pluginv1.KVGetRequest) (*plu
 func (h *hostFixture) KVSet(_ context.Context, r *pluginv1.KVSetRequest) (*pluginv1.KVSetResponse, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.storageWrites++
 	if r.Namespace == "iqguard" {
 		h.stored = append([]byte(nil), r.Value...)
 	} else {
@@ -56,6 +60,7 @@ func (h *hostFixture) KVSet(_ context.Context, r *pluginv1.KVSetRequest) (*plugi
 func (h *hostFixture) ListAccounts(context.Context, *pluginv1.ListAccountsRequest) (*pluginv1.ListAccountsResponse, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.directoryReads++
 	return &pluginv1.ListAccountsResponse{Accounts: h.accounts}, nil
 }
 
@@ -97,6 +102,8 @@ func TestSubprocessHandshakeBrokerAndForward(t *testing.T) {
 	}
 	id := transport.Broker.NextId()
 	host := &hostFixture{stored: []byte(`{"history":[{"account_id":42,"question":"previous round"}],"quarantined":[{"account_id":42,"reason":"restore pending","pending":true}],"failures":{"42":2}}`)}
+	admin := newIntegrationAccountDirectory(t, host)
+	defer admin.Close()
 	go transport.Broker.AcceptAndServe(id, func(opts []grpc.ServerOption) *grpc.Server {
 		s := grpc.NewServer(opts...)
 		pluginv1.RegisterHostServiceServer(s, host)
@@ -106,7 +113,10 @@ func TestSubprocessHandshakeBrokerAndForward(t *testing.T) {
 	if err != nil || !ready.Ready {
 		t.Fatal(ready, err)
 	}
-	validation, err := transport.ValidateConfig(ctx, &pluginv1.ValidateConfigRequest{ConfigJson: []byte(`{"disable_on_failure":false}`)})
+	settings, _ := json.Marshal(map[string]any{"disable_on_failure": false,
+		"refresh_request_id": "previous-refresh-request", "refresh_runtime_id": "previous-runtime",
+		"connection": map[string]any{"admin_base_url": admin.URL, "admin_api_key": "fixture-directory-key"}})
+	validation, err := transport.ValidateConfig(ctx, &pluginv1.ValidateConfigRequest{ConfigJson: settings})
 	if err != nil || !validation.Valid {
 		t.Fatal(validation, err)
 	}
@@ -114,9 +124,12 @@ func TestSubprocessHandshakeBrokerAndForward(t *testing.T) {
 	if err != nil || !applied.Applied {
 		t.Fatal(applied, err)
 	}
-	check, err := transport.TestConfig(ctx, &pluginv1.TestConfigRequest{ConfigJson: validation.NormalizedConfigJson})
-	if err != nil || !check.GetSuccess() {
-		t.Fatal(check, err)
+	// Hosts may reapply the unnormalized saved JSON when a plugin reconnects.
+	for attempt := 1; attempt <= 2; attempt++ {
+		reapplied, err := transport.ApplyConfig(ctx, &pluginv1.ApplyConfigRequest{ConfigJson: settings})
+		if err != nil || !reapplied.GetApplied() {
+			t.Fatalf("saved legacy refresh fields blocked SDK reapply #%d: %s %v", attempt, reapplied.GetMessage(), err)
+		}
 	}
 	health, err = transport.Health(ctx, &pluginv1.HealthRequest{})
 	if err != nil {
@@ -133,7 +146,7 @@ func TestSubprocessHandshakeBrokerAndForward(t *testing.T) {
 		t.Fatalf("combined runtime did not preserve legacy IQ configuration with login disabled: %s, %v", health.GetStatusJson(), err)
 	}
 	t.Run("iq-live-refresh", func(t *testing.T) {
-		verifyIQRefresh(t, ctx, transport, host, validation.NormalizedConfigJson, initial.RuntimeID, "refresh-sdk-fixture")
+		verifyIQRefresh(t, ctx, transport, host, validation.NormalizedConfigJson)
 	})
 	var manual map[string]any
 	if err := json.Unmarshal(validation.NormalizedConfigJson, &manual); err != nil {
@@ -174,11 +187,22 @@ func TestSubprocessHandshakeBrokerAndForward(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	// Exercise the same authenticated config commands used by the sandbox UI,
 	t.Run("iq-refresh-after-detection", func(t *testing.T) {
-		verifyIQRefresh(t, ctx, transport, host, validation.NormalizedConfigJson, initial.RuntimeID, "refresh-after-detection")
+		var snapshot map[string]any
+		if err := json.Unmarshal(validation.NormalizedConfigJson, &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		snapshot["enabled"] = true
+		snapshot["clear_records_request_id"] = "fixture-ignored-clear"
+		snapshot["clear_records_runtime_id"] = initial.RuntimeID
+		snapshot["clear_records_kind"] = "history"
+		raw, err := json.Marshal(snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifyIQRefresh(t, ctx, transport, host, raw)
 	})
-	// through a separate plugin process and the real HostService KV broker.
+	// Exercise the record-clearing commands through the real HostService KV broker.
 	health, err = transport.Health(ctx, &pluginv1.HealthRequest{})
 	if err != nil {
 		t.Fatal(err)

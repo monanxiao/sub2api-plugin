@@ -94,14 +94,13 @@ func TestDirectoryReportsWhySixOfFiftyAccountsAreEligible(t *testing.T) {
 	h := &guardTestHost{accounts: accounts}
 	c := guardTestConfig()
 	p := guardTestPlugin(newGuardTestHostClient(t, h), c)
-	p.modelConfirmations = nil
-	var modelChecks atomic.Int32
+	var modelChecks, probes atomic.Int32
 	p.modelCheck = func(_ context.Context, _ *pluginv1.ResolveOutboundIdentityResponse, cfg config.Config) (string, error) {
 		modelChecks.Add(1)
 		return cfg.Model, nil
 	}
 	p.probe = func(context.Context, *pluginv1.ResolveOutboundIdentityResponse, config.Config, config.Question) (string, error) {
-		t.Error("refreshing the directory sent a detection question")
+		probes.Add(1)
 		return "", errors.New("unexpected detection question")
 	}
 	p.refreshDirectory()
@@ -162,16 +161,8 @@ func TestDirectoryReportsWhySixOfFiftyAccountsAreEligible(t *testing.T) {
 		t.Errorf("missing explanations for skipped accounts: %v", wantSkipped)
 	}
 	calls, resolved := h.observedCalls()
-	slices.Sort(resolved)
-	if !slices.Equal(resolved, readyIDs) || modelChecks.Load() != int32(len(readyIDs)) {
-		t.Fatalf("directory preflight resolved %v and checked %d models, want one check for each of %v", resolved, modelChecks.Load(), readyIDs)
-	}
-	wantCalls := []string{"ListAccounts"}
-	for range readyIDs {
-		wantCalls = append(wantCalls, "ResolveOutboundIdentity")
-	}
-	if !slices.Equal(calls, wantCalls) {
-		t.Fatalf("directory preflight made HostService calls %v, want %v", calls, wantCalls)
+	if !slices.Equal(calls, []string{"ListAccounts"}) || len(resolved) != 0 || modelChecks.Load() != 0 || probes.Load() != 0 {
+		t.Fatalf("background directory refresh or Health did more than read the directory: calls=%v identities=%v model checks=%d probes=%d", calls, resolved, modelChecks.Load(), probes.Load())
 	}
 }
 
@@ -212,6 +203,23 @@ func TestDirectoryRefreshFailureClearsPreviousCounts(t *testing.T) {
 	assertDirectoryTestCounts(t, got, 0, 0, 0)
 	if got.Ready == nil || got.Skipped == nil || got.Rows == nil {
 		t.Fatalf("successful empty directory should return empty arrays: %+v", got)
+	}
+}
+
+func TestBackgroundDirectoryTimeoutClearsPreviousRows(t *testing.T) {
+	host := &guardTestHost{accounts: []*pluginv1.AccountInfo{guardTestAccount(42)}}
+	client := newGuardTestHostClient(t, host)
+	p := guardTestPlugin(client, guardTestConfig())
+	assertDirectoryTestCounts(t, readDirectoryTestStatus(t, p), 1, 1, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	p.readDirectory(ctx, p.readAccounts, p.config, 1, p.modelDirectoryRevision, false)
+	got := readDirectoryTestStatus(t, p)
+	if got.Total != nil || got.Rows != nil || got.Ready != nil || got.Skipped != nil || got.Error == "" {
+		t.Fatalf("background timeout retained a successful directory: %+v", got)
+	}
+	if calls, resolved := host.observedCalls(); len(calls) != 0 || len(resolved) != 0 {
+		t.Fatalf("expired request reached HostService: calls=%v identities=%v", calls, resolved)
 	}
 }
 

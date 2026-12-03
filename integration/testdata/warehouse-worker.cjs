@@ -24,29 +24,24 @@ async function listen(server) {
 }
 
 async function main() {
+  const requests = [];
   const host = await listen(http.createServer((request, response) => {
     const url = new URL(request.url, "http://127.0.0.1");
+    if (request.method === "GET" && url.pathname === "/__fixture/requests") {
+      response.end(JSON.stringify(requests));
+      return;
+    }
+    requests.push(`${request.method} ${url.pathname}`);
     if (request.method !== "GET" ||
         request.headers["x-api-key"] !== "fixture-admin-key") {
       response.writeHead(400).end();
       return;
     }
-    let data;
-    if (url.pathname === "/api/v1/admin/accounts") {
-      data = { items: rows, total: rows.length, page: 1, pages: 1 };
-    } else if (/^\/api\/v1\/admin\/accounts\/\d+$/u.test(url.pathname)) {
-      data = rows.find((entry) => entry.id === Number(url.pathname.split('/').at(-1)));
-    } else if (/^\/api\/v1\/admin\/openai\/accounts\/\d+\/quota$/u.test(url.pathname)) {
-      const selected = rows.find((entry) => entry.id === Number(url.pathname.split('/').at(-2)));
-      if (selected) data = { account_id: selected.credentials.chatgpt_account_id, plan_type: "pro",
-        fetched_at: Math.floor(Date.now() / 1000), rate_limit: {
-          primary_window: { limit_window_seconds: 18000, used_percent: 0 },
-        } };
-    }
-    if (!data) return response.writeHead(404).end();
+    if (url.pathname !== "/api/v1/admin/accounts") return response.writeHead(404).end();
+    const data = { items: rows, total: rows.length, page: 1, pages: 1 };
     response.end(JSON.stringify({ code: 0, data }));
   }));
-  const worker = await listen(createWorker({
+  const workerServer = createWorker({
     admin_base_url: host,
     admin_api_key: "fixture-admin-key",
     worker_token: "fixture-worker-token-0123456789",
@@ -74,6 +69,12 @@ async function main() {
         assert.equal(proxyID, proxy.id);
         assert.equal(rows.length, 1);
         const created = account(7, email, credentials);
+        created.extra = {
+          codex_5h_used_percent: 42.5,
+          codex_7d_used_percent: 0,
+          codex_usage_updated_at: "2020-01-02T03:04:05Z",
+          fixture_private_metadata: "fixture-private-usage-metadata",
+        };
         rows.push(created);
         return created;
       },
@@ -85,7 +86,9 @@ async function main() {
       assert.equal(authURL, "fixture-auth");
       return { code: "fixture-code", state: "fixture-state" };
     },
-  }));
+  });
+  workerServer.on("request", (request) => requests.push(`worker ${request.method} ${request.url}`));
+  const worker = await listen(workerServer);
   process.stdout.write(JSON.stringify({ host, worker }) + "\n");
 }
 

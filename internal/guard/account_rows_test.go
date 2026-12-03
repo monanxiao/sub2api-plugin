@@ -8,7 +8,6 @@ import (
 	"time"
 
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
-	"iqguard/internal/config"
 )
 
 func TestAccountRowsUseCompletedChecksAndCurrentEligibility(t *testing.T) {
@@ -28,6 +27,9 @@ func TestAccountRowsUseCompletedChecksAndCurrentEligibility(t *testing.T) {
 	requestErr.Error = "fixture request failure"
 	modelSkip := makeRecord(4, "model-skip", "skipped", 6)
 	modelSkip.Skipped = true
+	modelSkip.Action = "已跳过模型检测：账号模型列表未包含 gpt-fixture，已跳过检测"
+	olderModelSkip := makeRecord(4, "older-skip", "skipped", 4)
+	olderModelSkip.Action = "之前的出站身份问题"
 	partialOnly := makeRecord(5, "interrupted", "", 7)
 	partialOnly.Passed = true
 	limitedPass := makeRecord(6, "completed-earlier", "pass", 8)
@@ -36,10 +38,8 @@ func TestAccountRowsUseCompletedChecksAndCurrentEligibility(t *testing.T) {
 	recovered.Passed = true
 	errorRound := makeRecord(8, "completed-error", "error", 12)
 	errorRound.Error = "fixture request failure"
-	unconfirmedPass := makeRecord(9, "pass-before-model-change", "pass", 13)
-	unconfirmedPass.Passed = true
 
-	accounts := make([]*pluginv1.AccountInfo, 9)
+	accounts := make([]*pluginv1.AccountInfo, 8)
 	for i := range accounts {
 		accounts[i] = guardTestAccount(int64(i + 1))
 	}
@@ -50,20 +50,13 @@ func TestAccountRowsUseCompletedChecksAndCurrentEligibility(t *testing.T) {
 	host := &guardTestHost{accounts: accounts}
 	c := guardTestConfig()
 	p := guardTestPlugin(newGuardTestHostClient(t, host), c)
-	p.modelConfirmations = nil
-	p.modelCheck = func(_ context.Context, identity *pluginv1.ResolveOutboundIdentityResponse, cfg config.Config) (string, error) {
-		if identity.AccountId == 9 {
-			return "", nil
-		}
-		return cfg.Model, nil
-	}
 	p.runtimeID = clearTestRuntime
 	p.state.History = []Record{
 		passed, wrong, mixedErr,
 		makeRecord(3, "older-fail", "fail", 4), requestErr,
-		makeRecord(4, "model-skip", "skipped", 5), modelSkip,
+		olderModelSkip, makeRecord(4, "model-skip", "skipped", 5), modelSkip,
 		partialOnly, limitedPass, makeRecord(7, "pre-recovery", "fail", 9), recovered,
-		makeRecord(8, "completed-error", "error", 11), errorRound, unconfirmedPass, partial,
+		makeRecord(8, "completed-error", "error", 11), errorRound, partial,
 	}
 	p.refreshDirectory()
 	want := []struct {
@@ -77,10 +70,9 @@ func TestAccountRowsUseCompletedChecksAndCurrentEligibility(t *testing.T) {
 		{accountRateLimited, "限流", accountNormal, "正常", "pass", limitedPass.Time},
 		{accountNormal, "正常", accountNormal, "正常", "pass", recovered.Time},
 		{accountNormal, "正常", accountCheckError, "检测异常", "error", errorRound.Time},
-		{accountModelUnavailable, "模型未确认", accountNormal, "正常", "pass", unconfirmedPass.Time},
 	}
 	got := readDirectoryTestStatus(t, p)
-	assertDirectoryTestCounts(t, got, len(want), len(want)-2, 2)
+	assertDirectoryTestCounts(t, got, len(want), len(want)-1, 1)
 	for i, row := range got.Rows {
 		check := want[i]
 		if row.ID != int64(i+1) || row.State != check.state || row.StateLabel != check.label ||
@@ -96,15 +88,17 @@ func TestAccountRowsUseCompletedChecksAndCurrentEligibility(t *testing.T) {
 			if !strings.Contains(row.SkipReason, "限流") {
 				t.Errorf("missing reason for limited row: %+v", row)
 			}
-		case accountModelUnavailable:
-			if row.SkipReason != modelUnavailableReason {
-				t.Errorf("missing reason for unconfirmed model: %+v", row)
-			}
 		case accountNormal:
 			if row.SkipReason != "" {
 				t.Errorf("unexpected reason for eligible row: %+v", row)
 			}
 		}
+	}
+	if row := got.Rows[3]; row.CheckReason != "账号模型列表未包含 gpt-fixture" || row.SkipReason != "" {
+		t.Fatalf("skipped check should report the latest detection reason: %+v", row)
+	}
+	if row := got.Rows[5]; row.CheckReason != "" || row.SkipReason == "" {
+		t.Fatalf("current scheduling reason must not be reported as a detection reason: %+v", row)
 	}
 	if got.Rows[1].Schedulable {
 		t.Fatalf("degraded recovery row should retain its stopped scheduling switch: %+v", got.Rows[1])
@@ -115,13 +109,29 @@ func TestAccountRowsUseCompletedChecksAndCurrentEligibility(t *testing.T) {
 		t.Fatalf("clear detection history: %v, %v", cleared, err)
 	}
 	got = readDirectoryTestStatus(t, p)
-	assertDirectoryTestCounts(t, got, len(want), len(want)-2, 2)
+	assertDirectoryTestCounts(t, got, len(want), len(want)-1, 1)
 	for i, row := range got.Rows {
 		if row.State != want[i].state || row.StateLabel != want[i].label {
 			t.Errorf("clearing history changed the current account state: %+v", row)
 		}
-		if row.CheckState != accountUnchecked || row.CheckStateLabel != "未检测" || row.LastResult != "" || row.LastCheckedAt != "" {
+		if row.CheckState != accountUnchecked || row.CheckStateLabel != "未检测" || row.LastResult != "" || row.LastCheckedAt != "" || row.CheckReason != "" {
 			t.Errorf("row retained detection results after clearing history: %+v", row)
 		}
+	}
+}
+
+func TestSkippedCheckReasonDoesNotBorrowFromOlderRound(t *testing.T) {
+	history := []Record{
+		{AccountID: 1, RoundID: "old", RoundResult: "skipped", Action: "账号模型列表未包含旧模型"},
+		{AccountID: 1, RoundID: "latest", RoundResult: "skipped", Action: "已跳过"},
+		{AccountID: 2, RoundID: "latest", RoundResult: "skipped", Error: "账号出站身份不可用"},
+		{AccountID: 2, RoundID: "latest", RoundResult: "skipped"},
+	}
+	checks := latestAccountChecks(history)
+	if checks[1].state != accountCheckSkipped || checks[1].reason != "" {
+		t.Fatalf("unknown cause should stay unknown despite an older skip: %+v", checks[1])
+	}
+	if checks[2].state != accountCheckSkipped || checks[2].reason != "账号出站身份不可用" {
+		t.Fatalf("expected actual cause from the latest round: %+v", checks[2])
 	}
 }

@@ -13,6 +13,8 @@
   let formBusy = true;
   let importOpener = null;
   let platformState = {};
+  let platformRefreshError = "";
+  let platformRefreshErrorReadAt = -Infinity;
   let platformFacts;
   const warehouseSelection = new Set();
   const warehouseRevealed = new Set();
@@ -157,6 +159,7 @@
     managedRuntime = x.managed_runtime !== false;
     closeImport();
     renderAccounts();
+    renderAccountStatuses(platformState);
     $("settings-save-message").textContent = "";
     msg("");
   }
@@ -396,6 +399,7 @@
     warehouseDirty = true;
     closeImport();
     renderAccounts();
+    renderAccountStatuses(platformState);
     markSettingsChanged();
     msg("已加入账号仓库，点击底部「保存」后生效。");
   }
@@ -486,12 +490,6 @@
     ["paused", "已停用或停调度"],
     ["restricted", "受限"],
   ]);
-  const loginIssueLabels = new Map([
-    ["credentials_missing", "未导入"],
-    ["email_missing", "平台账号缺少邮箱"],
-    ["identity_ambiguous", "平台邮箱冲突"],
-    ["credentials_ambiguous", "账号仓库邮箱重复"],
-  ]);
   const accountStatusSources = new Map([
     ["host_oauth_exchange", "OAuth 授权"],
     ["upstream_login_page", "登录页面"],
@@ -499,6 +497,7 @@
     ["accounts_check", "上游账号检查"],
     ["host_saved_credentials", "宿主账号记录"],
     ["host_stored_credentials", "宿主账号记录"],
+    ["host_usage", "平台账号用量"],
     ["oauth_login", "OAuth 授权"],
     ["upstream_quota", "上游配额查询"],
     ["upstream_quota_unavailable", "上游实时查询失败"],
@@ -569,24 +568,32 @@
   function indexPlatformFacts(accounts, state, ready) {
     const byEmail = new Map();
     const byAccount = new Map();
+    const warehouseByEmail = new Map();
+    for (const account of savedAccounts) {
+      const email = emailKey(account.email);
+      if (email) warehouseByEmail.set(email, warehouseByEmail.has(email) ? null : account);
+    }
+    const jobs = Array.isArray(state.action_jobs) ? state.action_jobs : [];
+    const refreshedAt = observationTime(state.platform_refreshed_at);
+    const beforeRefresh = (time) => Number.isFinite(refreshedAt) && observationTime(time) <= refreshedAt;
     for (const account of accounts) {
       const email = emailKey(account.email);
       const checkedAt = account.checked_at || state.platform_last_read;
+      const usage = account.usage?.status_source === "host_usage" ? account.usage : null;
       byAccount.set(account, {
-        subscription: newerObservation(null, account, checkedAt),
         authorization: null,
         directoryCheckedAt: checkedAt,
-        usage: account.usage ? newerObservation(null, { windows: account.usage }, account.usage.checked_at || checkedAt) : null,
-        liveSubscription: null,
+        usage: newerObservation(null, { windows: usage, source: usage?.status_source }, checkedAt),
       });
       if (email) byEmail.set(email, byEmail.has(email) || !validAccountID(account.id) || account.login_issue === "identity_ambiguous" ? null : account);
     }
 
     const apply = (profile, job) => {
-      if (!record(profile)) return;
+      // Explicit refresh uses the platform record as the new baseline. Later
+      // single-account queries can add observations until the next refresh.
+      if (!record(profile) || (!job && beforeRefresh(profile.checked_at))) return;
       const email = emailKey(profile.email);
-      const batch = job?.action === "refresh";
-      if (!email || (job && !batch && email !== emailKey(job.email))) return;
+      if (!email || (job && email !== emailKey(job.email))) return;
       const account = byEmail.get(email);
       if (!account || !validAccountID(profile.id) || profile.id !== account.id) return;
       const snapshot = byAccount.get(account);
@@ -594,19 +601,18 @@
       const finishedAt = job?.finished_at;
       const hasObservationTime = Number.isFinite(observationTime(checkedAt));
       const source = profile.status_source;
+      if (job?.action === "usage" || source === "host_usage") {
+        if (job?.action !== "usage" || source !== "host_usage" || !hasObservationTime) return;
+        const usage = job.result?.usage;
+        const windows = job.status === "done" && usage?.status_source === source ? usage : null;
+        snapshot.usage = newerObservation(snapshot.usage, { windows, source }, checkedAt, 1, finishedAt);
+        return;
+      }
+      if (job?.action === "plan") return;
       const quotaUnavailable = source === "upstream_quota_unavailable";
       const quota = source === "upstream_quota" || quotaUnavailable;
-      if (batch && (!quota || !hasObservationTime)) return;
-      const oauth = source === "host_oauth_exchange" || source === "oauth_login";
       const successful = !job || job.status === "done";
-      const hasSubscription = Object.hasOwn(profile, "plan_type") || Object.hasOwn(profile, "subscription_expires_at");
-      if ((quota || (oauth && successful)) && hasObservationTime) {
-        // A directory read dates the stored record. It does not query the upstream subscription.
-        snapshot.liveSubscription = newerObservation(snapshot.liveSubscription, profile, checkedAt, quota ? 2 : 1, finishedAt);
-      } else if (!quota && successful && hasSubscription && job?.action !== "usage") {
-        snapshot.subscription = newerObservation(snapshot.subscription, profile, checkedAt, job ? 0 : 1, finishedAt);
-      }
-      const authorizationObserved = quota ? hasObservationTime && (!quotaUnavailable || batch) :
+      const authorizationObserved = quota ? hasObservationTime && !quotaUnavailable :
         successful || blockedAccountStatuses.has(profile.account_status);
       // A passive directory read cannot measure upstream status. Discard older
       // historical failures when the directory already read a newer snapshot.
@@ -615,59 +621,56 @@
       if (authorizationObserved && !staleFailure && (quotaUnavailable || Object.hasOwn(profile, "account_status"))) {
         snapshot.authorization = newerObservation(snapshot.authorization, profile, checkedAt, job ? 1 : 2, finishedAt);
       }
-      const usage = job?.result?.usage ?? profile.usage;
-      if (batch || usage != null || (job?.action === "usage" && !successful)) {
-        const usageCheckedAt = successful ? job?.result?.usage_checked_at || usage?.checked_at || checkedAt : finishedAt || checkedAt;
-        const windows = successful && !quotaUnavailable ? usage : null;
-        snapshot.usage = newerObservation(snapshot.usage, { windows, source: batch ? source : "" }, usageCheckedAt, job ? 1 : 0, finishedAt);
-      }
     };
     if (Array.isArray(state.accounts)) state.accounts.forEach((profile) => apply(profile));
-    for (const job of Array.isArray(state.action_jobs) ? state.action_jobs : []) {
-      if (!record(job) || !["done", "failed"].includes(job.status)) continue;
-      if (job.action === "refresh") {
-        if (job.status === "done" && Array.isArray(job.result?.profiles)) {
-          job.result.profiles.forEach((profile) => apply(profile, job));
-        }
-        continue;
-      }
+    for (const job of jobs) {
+      if (!record(job) || !["done", "failed"].includes(job.status) || beforeRefresh(job.finished_at)) continue;
+      if (job.action === "refresh") continue;
       const profile = job.result?.profile;
       if (record(profile)) {
         apply(profile, job);
-      } else if (job.status === "failed" && ["plan", "usage"].includes(job.action)) {
-        // A failure without a profile can clear only the account that submitted it.
+      } else if (job.status === "failed" && job.action === "usage") {
+        // Clear usage data only for the account that submitted the failed read.
         const account = byEmail.get(emailKey(job.email));
         if (!account || job.account_id !== account.id || observationTime(job.finished_at) === -Infinity) continue;
         const snapshot = byAccount.get(account);
-        if (job.action === "plan") {
-          snapshot.liveSubscription = newerObservation(snapshot.liveSubscription,
-            { status_source: "upstream_quota_unavailable" }, job.finished_at, 2, job.finished_at);
-        } else {
-          snapshot.usage = newerObservation(snapshot.usage, null, job.finished_at, 1, job.finished_at);
-        }
+        snapshot.usage = newerObservation(snapshot.usage, { windows: null, source: "host_usage" }, job.finished_at, 1, job.finished_at);
       }
     }
-    return { byEmail, byAccount, ready };
+    return { byEmail, byAccount, warehouseByEmail, ready };
+  }
+
+  function platformAccountLink(account) {
+    const email = emailKey(account.email);
+    if (account.login_issue === "identity_ambiguous") return "平台邮箱冲突";
+    if (!email || account.login_issue === "email_missing") return "平台账号缺少邮箱";
+    if (platformFacts?.byEmail.get(email) !== account) return "平台邮箱冲突";
+    const warehouse = platformFacts?.warehouseByEmail;
+    if (!warehouse?.has(email)) return "未导入";
+    if (!warehouse.get(email)) return "账号仓库邮箱重复";
+    return persistedAccountRevisions.has(email) ? "已关联" : "待保存";
   }
 
   function warehouseFacts(account) {
-    const linked = platformFacts?.byEmail.get(emailKey(account.email));
+    const email = emailKey(account.email);
+    const candidate = platformFacts?.byEmail.get(email);
+    const matched = candidate && platformFacts?.warehouseByEmail.get(email) === account;
+    const linked = matched && persistedAccountRevisions.has(email) ? candidate : null;
     const facts = platformFacts?.byAccount.get(linked);
-    const subscription = (facts?.liveSubscription || facts?.subscription)?.value;
     const authorization = facts?.authorization?.value;
     const state = authorization?.account_status;
-    const banned = ["banned", "deactivated", "suspended"].includes(state);
     const hostNormal = (!state || state === "unknown") && linked?.auth_status === "normal";
     const normal = ["normal", "available", "authenticated"].includes(state) || hostNormal;
-    const status = authorization?.status_source === "upstream_quota_unavailable" ? "未知" : banned ? "封号" : normal ? "正常" : "未知";
+    const unavailable = authorization?.status_source === "upstream_quota_unavailable";
+    const status = unavailable ? "未知" : normal ? "正常" : accountStatusLabels.get(state) || "未知";
     return {
       status,
-      link: linked ? "已关联" : platformFacts?.ready ? "未关联" : "未知",
-      plan: subscription?.plan_type || (facts?.liveSubscription ? "未知" : "未查询"),
-      expiry: accountDate(subscription?.subscription_expires_at) || (facts?.liveSubscription ? "未知" : "未查询"),
+      blocked: !unavailable && blockedAccountStatuses.has(state),
+      link: linked ? "已关联" : matched ? "待保存" : platformFacts?.ready ? "未关联" : "未知",
+      plan: linked?.plan_type || (linked ? "未知" : "未查询"),
+      expiry: accountDate(linked?.subscription_expires_at) || (linked ? "未知" : "未查询"),
       usage: accountUsage(facts?.usage, "未查询"),
       authorization,
-      subscription,
       usageObservation: facts?.usage,
       linked,
     };
@@ -689,15 +692,23 @@
     return limits.length ? limits.join(" · ") : missing;
   }
   function usageTooltip(observation) {
-    return [accountStatusSources.get(observation?.value?.source), accountDate(observation?.checkedAt)].filter(Boolean).join("\n");
+    const value = observation?.value;
+    if (value?.source !== "host_usage") return "";
+    const sampledAt = accountDate(value.windows?.checked_at) || "未知";
+    return `${accountStatusSources.get(value.source)}\n采样时间 ${sampledAt}`;
   }
   function warehouseActionMessage(message, kind = "", action = "") {
-    const targets = action === "refresh" ? ["warehouse-refresh-message", "platform-refresh-message"] : ["warehouse-action-message"];
-    for (const id of targets) {
-      const feedback = $(id);
-      feedback.textContent = safe(message);
-      feedback.className = `hint ${kind}`;
+    if (action === "refresh") {
+      if (kind === "error") {
+        platformRefreshError = safe(platformState.platform_error || message);
+        platformRefreshErrorReadAt = Date.parse(platformState.platform_last_read) || -Infinity;
+        renderAccountStatuses(platformState);
+      }
+      return;
     }
+    const feedback = $("warehouse-action-message");
+    feedback.textContent = safe(message);
+    feedback.className = `hint ${kind}`;
   }
   function updateWarehouseStatuses() {
     const busy = actionSubmitting || Boolean(activeAction) || platformState.running === true;
@@ -712,10 +723,10 @@
       for (const key of ["status", "link", "plan", "expiry", "usage"]) {
         const cell = row.querySelector(`[data-warehouse-field="${key}"]`);
         cell.textContent = safe(facts[key]);
-        if (key === "plan" || key === "expiry") cell.title = accountStatusSources.get(facts.subscription?.status_source) || "";
+        if (key === "plan" || key === "expiry") cell.title = accountStatusSources.get(facts.linked?.status_source) || "";
         if (key === "status") cell.title = accountStatusSources.get(facts.authorization?.status_source) || "";
         if (key === "usage") cell.title = usageTooltip(facts.usageObservation);
-        cell.className = key === "status" ? facts.status === "封号" ? "account-status-blocked" : facts.status === "正常" ? "account-status-available" : "" : "";
+        cell.className = key === "status" ? facts.blocked ? "account-status-blocked" : facts.status === "正常" ? "account-status-available" : "" : "";
       }
       for (const button of row.querySelectorAll('[data-warehouse-action="login"], [data-warehouse-action="plan"], [data-warehouse-action="usage"]')) {
         const action = button.dataset.warehouseAction;
@@ -751,11 +762,15 @@
     }
     activeAction = null;
     if (job.status === "done") {
-      const partialFailure = type === "refresh" && Array.isArray(job.result?.profiles) &&
-        job.result.profiles.some((profile) => profile?.status_source === "upstream_quota_unavailable");
-      warehouseActionMessage(job.message || `${label}完成。`, partialFailure ? "error" : "success", type);
+      warehouseActionMessage(job.message || `${label}完成。`, "success", type);
     }
     else warehouseActionMessage(job.message || `${label}失败，请重试。`, "error", type);
+  }
+  function directoryRefreshIDs(state) {
+    const jobs = Array.isArray(state?.action_jobs) ? state.action_jobs : [];
+    return jobs.filter((job) => job?.action === "refresh")
+      .map((job) => job.request_id || job.job_id)
+      .filter((id) => typeof id === "string" && id);
   }
   async function runWarehouseAction(type, account) {
     if (formBusy || actionSubmitting || activeAction) return;
@@ -768,6 +783,7 @@
     }
     actionSubmitting = true;
     actionSubmitError = "";
+    if (refresh) platformRefreshError = "";
     warehouseActionMessage(refresh ? "正在刷新平台账号…" : `正在提交${label}…`, "", type);
     updateWarehouseStatuses();
     try {
@@ -777,12 +793,36 @@
       const current = platformState;
       if (!current.host_ready || typeof current.runtime_id !== "string" || !current.runtime_id) throw new Error("插件尚未就绪，请稍后重试。");
       if (current.running) throw new Error("已有巡检或账号操作正在运行，请稍后重试。");
+      if (refresh) {
+        const previousIDs = new Set(directoryRefreshIDs(current));
+        const { result } = await request("login.refresh", {}, 31000);
+        await pollRequest;
+        let accepted;
+        if (result?.status_json) {
+          accepted = JSON.parse(result.status_json);
+        } else {
+          await poll();
+          accepted = platformState;
+        }
+        if (accepted?.directory_refresh_accepted === false) {
+          throw new Error(accepted.directory_refresh_error || "宿主未受理平台账号刷新，请重试。");
+        }
+        if (accepted?.runtime_id && accepted.runtime_id !== current.runtime_id) {
+          throw new Error("插件进程已变更，请重新操作。");
+        }
+        const newIDs = directoryRefreshIDs(accepted).filter((id) => !previousIDs.has(id));
+        if (accepted?.runtime_id !== current.runtime_id || newIDs.length !== 1) {
+          throw new Error(result?.message?.includes("掉线巡检：") ? result.message : "未能确认平台账号刷新已启动，请重试。");
+        }
+        activeAction = { requestId: newIDs[0], runtimeId: current.runtime_id, type, label, missingSince: 0 };
+        await poll();
+        return;
+      }
       const requestId = `login-${Date.now().toString(36)}-${crypto.getRandomValues(new Uint32Array(2)).join("-")}`;
       activeAction = { requestId, runtimeId: current.runtime_id, type, label, missingSince: 0 };
       const command = { action_request_id: requestId, action_runtime_id: current.runtime_id };
       try {
-        if (refresh) await request("login.refresh", command, 31000);
-        else await request("login.command", { ...command, action_email: account.email,
+        await request("login.command", { ...command, action_email: account.email,
           action_type: type, expected_account: account }, 31000);
       } catch (error) {
         if (error.commandRejected) throw error;
@@ -807,10 +847,16 @@
   }
 
   function renderAccountStatuses(state = {}) {
+    if (platformRefreshError && !state.platform_error &&
+        Number.isSafeInteger(state.platform_total) && state.platform_total >= 0 &&
+        Array.isArray(state.platform_accounts) &&
+        Date.parse(state.platform_last_read) > platformRefreshErrorReadAt) {
+      platformRefreshError = "";
+    }
     platformState = state;
     const body = $("account-status-rows");
-    const directoryError =
-      typeof state.platform_error === "string" && state.platform_error;
+    const directoryError = platformRefreshError ||
+      (typeof state.platform_error === "string" && state.platform_error);
     const ready =
       !directoryError &&
       Number.isSafeInteger(state.platform_total) &&
@@ -823,19 +869,17 @@
     for (const account of accounts.slice(start, start + pages.platform.size)) {
       const facts = platformFacts.byAccount.get(account);
       const profile = facts.authorization?.value;
-      const subscription = (facts.liveSubscription || facts.subscription).value;
       const row = document.createElement("tr");
       const status = profile?.account_status;
-      const expiry = accountDate(subscription.subscription_expires_at);
+      const expiry = accountDate(account.subscription_expires_at);
       const id = validAccountID(account.id) ? `#${account.id}` : "";
       const identity = account.email || account.name || id || "未知";
       const values = [
         identity,
         platformStatusLabels.get(account.auth_status) ||
           (account.status === "error" ? "异常（原因未知）" : "未知"),
-        account.login_available === true ? "已匹配" :
-          loginIssueLabels.get(account.login_issue) || "未匹配",
-        subscription.plan_type || "未知",
+        platformAccountLink(account),
+        account.plan_type || "未知",
         expiry || "未知",
         accountUsage(facts.usage, "未知"),
         accountStatusLabels.get(status) || "未知",
@@ -860,7 +904,7 @@
       if (account.auth_status === "auth_error")
         cells[1].classList.add("account-status-blocked");
       const tokenExpiry = accountDate(account.token_expires_at);
-      const subscriptionSource = accountStatusSources.get(subscription.status_source) || "";
+      const subscriptionSource = accountStatusSources.get(account.status_source) || "";
       cells[3].title = subscriptionSource;
       cells[4].title = [subscriptionSource, tokenExpiry && `Token 到期时间 ${tokenExpiry}`].filter(Boolean).join("\n");
       cells[5].title = usageTooltip(facts.usage);
@@ -919,7 +963,6 @@
       if (!s || typeof s !== "object" || Array.isArray(s)) throw new Error();
     } catch {
       renderAccountStatuses({ platform_error: "插件状态格式无效" });
-      msg("插件状态格式无效。", "error");
       return;
     }
     renderAccountStatuses(s);

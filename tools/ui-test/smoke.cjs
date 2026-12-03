@@ -10,6 +10,7 @@ const { defaultUpdateInfo, testAbout } = require('./about.cjs');
 const { warehouseFixture, platformFixture, testLoginAccounts } = require('./login-accounts.cjs');
 const { testWarehouseActions } = require('./warehouse-actions.cjs');
 const { testAccountFreshness } = require('./account-freshness.cjs');
+const { testAccountLinking } = require('./account-linking.cjs');
 const { testIQFreshness } = require('./iq-freshness.cjs');
 const { testSettingsSave } = require('./settings-save.cjs');
 const root = path.resolve(__dirname, '../..');
@@ -80,7 +81,10 @@ function hostFixture(scenario) {
 const frame = document.querySelector('iframe');
 window.config = ${JSON.stringify(stored)};
 window.saved = [];
+window.saveNotifications = [];
 window.requests = [];
+window.directoryReads = [];
+window.refreshCounter = 0;
 window.denial = '';
 window.statusResponse = ${JSON.stringify({ ...iqStatus, auto_login: directory, update_info: defaultUpdateInfo }).replaceAll('<', '\\u003c')};
 window.statusResponse.directory_last_read = new Date(Date.now() - 60000).toISOString();
@@ -88,7 +92,7 @@ window.completeIQRefresh = () => {
   const status = window.statusResponse;
   const failure = window.iqRefreshFailure || status.directory_error || '';
   const rows = failure ? [] : window.iqRefreshRows || status.account_rows;
-  Object.assign(status, { directory_refresh_request_id: window.config.refresh_request_id,
+  Object.assign(status, { directory_refresh_request_id: window.iqRefreshRequestID,
     directory_refresh_status: failure ? 'failed' : 'done', directory_loading: false,
     directory_error: failure, account_rows: rows, directory_total: rows.length,
     directory_last_read: new Date().toISOString() });
@@ -122,30 +126,40 @@ addEventListener('message', (event) => {
             Object.assign(login, { platform_accounts: [], platform_total: null, platform_loading: true, platform_error: '' });
           } else if (status === 'failed') {
             Object.assign(login, { platform_accounts: [], platform_total: null, platform_loading: false, platform_error: 'fixture 目录读取失败' });
-          } else if (window.refreshDirectory) {
-            Object.assign(login, window.refreshDirectory);
+          } else {
+            if (window.refreshDirectory) Object.assign(login, window.refreshDirectory);
+            login.platform_refreshed_at = finished_at;
           }
-          result = { profiles: window.refreshProfiles || [] };
         } else if (status !== 'failed') {
           if (!linked && action.action_type === 'login') {
             linked = { id: 700, email, status: 'active', auth_status: 'normal', login_available: true };
             login.platform_accounts.push(linked);
             login.platform_total = login.platform_accounts.length;
           }
-          const profile = { id: linked?.id || 0, email, account_status: 'available', plan_type: 'plus',
-            checked_at: finished_at, status_source: action.action_type === 'login' ? 'oauth_login' : 'upstream_quota' };
-          result = { profile, ...(action.action_type === 'usage' ? {
-            usage: { five_hour: { utilization: 25 }, seven_day: { utilization: 40 } },
-          } : {}) };
+          if (action.action_type === 'usage') {
+            result = {
+              profile: { id: linked?.id || 0, email, checked_at: finished_at, status_source: 'host_usage' },
+              usage: { status_source: 'host_usage', five_hour: { utilization: 25 }, seven_day: { utilization: 40 } },
+            };
+          } else {
+            const isLogin = action.action_type === 'login';
+            if (isLogin && linked && status === 'done') {
+              Object.assign(linked, { plan_type: 'plus', checked_at: finished_at, status_source: 'host_saved_credentials' });
+            }
+            result = { profile: { id: linked?.id || 0, email, account_status: isLogin ? 'available' : '', plan_type: linked?.plan_type || '',
+              subscription_expires_at: linked?.subscription_expires_at || '', checked_at: finished_at,
+              status_source: isLogin ? 'oauth_login' : 'host_saved_credentials' } };
+          }
         }
         login.running = status === 'running';
         login.action_jobs ||= [];
+        const completedMessages = { refresh: '平台账号已刷新', plan: '平台套餐已读取' };
         login.action_jobs.push({ request_id: action.action_request_id, email, account_id: linked?.id, action: action.action_type,
           status, result, finished_at: status === 'running' ? '' : finished_at,
-          message: status === 'failed' ? 'fixture 账号操作失败' : status !== 'done' ? '' :
-            action.action_type === 'refresh' ? '平台账号已刷新' : '账号操作完成。' });
+          message: status === 'failed' ? 'fixture 账号操作失败' : status === 'done' ? completedMessages[action.action_type] || '账号操作完成。' : '' });
       }
       if (msg.config.refresh_request_id) {
+        window.iqRefreshRequestID = msg.config.refresh_request_id;
         Object.assign(window.statusResponse, { directory_refresh_request_id: msg.config.refresh_request_id,
           directory_refresh_status: 'running', directory_loading: true });
         if (!window.holdIQRefresh) window.completeIQRefresh();
@@ -163,10 +177,50 @@ addEventListener('message', (event) => {
         window.statusResponse.last_clear_records_kind = msg.config.clear_records_kind;
       }
       payload.config = window.config;
+      window.saveNotifications.push('保存成功');
       break;
     }
-    case 'config.test': payload.result = { success: true, message: '已保存的配置有效' }; break;
-    case 'plugin.status': payload.result = { healthy: true, status_json: JSON.stringify(window.statusResponse) }; break;
+    case 'config.test': {
+      if (window.testDenial) {
+        payload = { ok: false, error: window.testDenial };
+        break;
+      }
+      window.directoryReads.push(JSON.parse(JSON.stringify(window.config)));
+      const request = ++window.refreshCounter;
+      const status = window.statusResponse;
+      if (!window.skipIQRefresh && !status.running && status.directory_refresh_status !== 'running') {
+        window.iqRefreshRequestID = 'directory-' + request;
+        Object.assign(status, { directory_refresh_request_id: window.iqRefreshRequestID,
+          directory_refresh_status: 'running', directory_loading: true });
+        if (!window.holdIQRefresh) window.completeIQRefresh();
+      }
+      const login = status.auto_login;
+      if (!login.running) {
+        const state = window.holdLoginAction ? 'running' : window.failLoginAction ? 'failed' : 'done';
+        const finished_at = new Date().toISOString();
+        if (state === 'running') {
+          Object.assign(login, { platform_accounts: [], platform_total: null, platform_loading: true, platform_error: '' });
+        } else if (state === 'failed') {
+          Object.assign(login, { platform_accounts: [], platform_total: null, platform_loading: false, platform_error: 'fixture 目录读取失败' });
+        } else {
+          if (window.refreshDirectory) Object.assign(login, window.refreshDirectory);
+          login.platform_refreshed_at = finished_at;
+        }
+        login.running = state === 'running';
+        login.action_jobs ||= [];
+        login.action_jobs.push({ request_id: 'directory-login-' + request, action: 'refresh', status: state,
+          finished_at: state === 'running' ? '' : finished_at,
+          message: state === 'failed' ? 'fixture 账号操作失败' : state === 'done' ? '平台账号已刷新' : '' });
+      }
+      payload.result = { success: true, message: '已提交账号目录读取，请查看各页刷新结果。',
+        ...(window.omitTestStatus ? {} : { status_json: JSON.stringify(status) }) };
+      break;
+    }
+    case 'plugin.status': {
+      if (window.statusDenial) payload = { ok: false, error: window.statusDenial };
+      else payload.result = { healthy: true, status_json: JSON.stringify(window.statusResponse) };
+      break;
+    }
     default: return;
   }
   frame.contentWindow.postMessage({ ...payload, source: 'sub2api-plugin-host', bridge_token: '${token}',
@@ -429,10 +483,16 @@ async function run() {
       console.log('Settings save UI PASS: compact detection settings, radio state persistence, cross-tab validation, failed save and retry, persisted reloads, fixed save bars and local login settings saving.');
       return;
     }
+    if (process.env.ACCOUNT_LINKING_ONLY === '1') {
+      await testAccountLinking(browser, origin, errors, accountTestHelpers);
+      assert.deepEqual(errors, []);
+      console.log('Account linking desktop PASS: account warehouse and platform show the same association.');
+      return;
+    }
     if (process.env.ACCOUNT_FRESHNESS_ONLY === '1') {
       await testAccountFreshness(browser, origin, errors, accountTestHelpers);
       assert.deepEqual(errors, []);
-      console.log('Account freshness UI PASS: dated account facts, live quota, manual directory refresh and settings drafts.');
+      console.log('Account freshness UI PASS: platform-stored subscription and usage, manual directory refresh and settings drafts.');
       return;
     }
     if (process.env.IQ_FRESHNESS_ONLY === '1') {
@@ -441,13 +501,13 @@ async function run() {
       await testAccountTable(browser, origin, errors, desktop);
       await testAccountPagination(browser, origin, errors, desktop);
       assert.deepEqual(errors, []);
-      console.log('IQ account refresh desktop PASS: live directory and model states, delayed and failed refresh, stale status rejection, drafts and detection actions.');
+      console.log('IQ account refresh desktop PASS: live directory and account states, delayed and failed refresh, stale status rejection, drafts and detection actions.');
       return;
     }
     if (process.env.WAREHOUSE_ACTIONS_ONLY === '1') {
       await testWarehouseActions(browser, origin, errors, { ...accountTestHelpers, desktopOnly: true });
       assert.deepEqual(errors, []);
-      console.log('Warehouse actions desktop PASS: current quota queries, saved configuration and action completion.');
+      console.log('Warehouse actions desktop PASS: read-only platform subscription and recorded usage, saved configuration and action completion.');
       return;
     }
     if (process.env.LOGIN_ACCOUNTS_ONLY === '1') {
@@ -487,7 +547,7 @@ async function run() {
     const password = shared.locator('input[type=password]');
     const clearKey = shared.getByRole('checkbox', { name: /清除.*密钥/ });
     const save = shared.getByRole('button', { name: '保存配置', exact: true });
-    const verify = shared.getByRole('button', { name: '校验已保存配置', exact: true });
+    const verify = shared.getByRole('button', { name: '校验配置并刷新账号', exact: true });
     const select = (section, name) => section.getByRole('tab', { name, exact: true }).click();
     const helpTab = (section) => section.getByRole('tab', { name: '使用说明', exact: true });
     const helpPanel = (section) => section.getByRole('tabpanel', { name: '使用说明', exact: true });
@@ -523,7 +583,7 @@ async function run() {
     for (const module of [iq, login]) {
       assert.equal(await module.getByRole('tab', { name: '配置', exact: true, includeHidden: true }).count(), 0);
       assert.equal(await module.getByRole('button', { name: '保存配置', exact: true, includeHidden: true }).count(), 0);
-      assert.equal(await module.getByRole('button', { name: '校验已保存配置', exact: true, includeHidden: true }).count(), 0);
+      assert.equal(await module.getByRole('button', { name: '校验配置并刷新账号', exact: true, includeHidden: true }).count(), 0);
     }
     await configTab.click();
     assert.equal(await frame.getByLabel('宿主管理地址', { exact: true }).count(), 1);
@@ -551,7 +611,7 @@ async function run() {
     await helpTab(iq).click();
     await helpPanel(iq).getByRole('heading', { name: '设置题目与答案', exact: true }).waitFor();
     await helpTab(iq).press('Home');
-    assert.equal(await iq.getByRole('tab', { name: '账号库', exact: true, selected: true }).count(), 1);
+    assert.equal(await iq.getByRole('tab', { name: '平台账号', exact: true, selected: true }).count(), 1);
     await select(iq, '检测设置');
     assert.equal(await scheduleDisabled.isChecked(), true);
     assert.equal(await iqInterval.inputValue(), '47');
@@ -733,7 +793,7 @@ async function run() {
     await configTab.click();
     assert.equal(await password.inputValue(), '');
     await verify.click();
-    await shared.getByText('已保存的配置有效', { exact: true }).waitFor();
+    await shared.getByText('已提交账号目录读取，请查看各页刷新结果。', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => Object.hasOwn(window.requests.find((item) => item.type === 'config.test'), 'config')), false);
     assert.equal(await page.evaluate(() => window.saved.length), 1);
 
@@ -757,7 +817,7 @@ async function run() {
     assert.match(await status.innerText(), /\[已隐藏\]/);
     assert.equal(await status.getByText('已封禁', { exact: true }).count(), 1);
     assert.equal(await status.getByText('only-profile@example.test', { exact: true }).count(), 0);
-    assert.match(await status.getByRole('row').filter({ hasText: 'paused@example.test' }).innerText(), /已匹配/);
+    assert.equal(await status.getByRole('row').filter({ hasText: 'paused@example.test' }).locator('td').nth(2).innerText(), '未导入');
     assert.equal(await status.locator('img').count(), 0);
 
     await select(login, '巡检设置');
@@ -772,7 +832,7 @@ async function run() {
     await address.fill(replacementHost);
     await password.fill(replacementKey);
     await iqTab.click();
-    await select(iq, '账号库');
+    await select(iq, '平台账号');
     await iq.getByRole('button', { name: '全部检测', exact: true }).click();
     const manual = await savedConfig(page, 2);
     assertSharedConnection(manual, firstConnection);
@@ -844,7 +904,7 @@ async function run() {
     assert.equal(await shared.locator('img').count(), 0);
     assert.equal(await page.evaluate(() => window.saved.length), 4);
     await iqTab.click();
-    await select(iq, '账号库');
+    await select(iq, '平台账号');
     await iq.getByText(/\[已隐藏\]/).waitFor({ timeout: 15000 });
     await select(iq, '检测设置');
     assert.equal(await scheduleEnabled.isChecked(), true);

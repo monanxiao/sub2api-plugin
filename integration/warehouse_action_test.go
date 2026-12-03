@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net/http"
 	"os/exec"
 	"strings"
 	"testing"
@@ -99,7 +100,7 @@ func verifyWarehouseLogin(t *testing.T, transport *pluginv1.TransportClient) {
 		}
 		if job.Status == "done" && len(status.Login.Rows) == 2 {
 			if status.Login.Enabled || status.Login.Running || job.RequestID != requestID || job.Email != selected || job.Action != "login" ||
-				job.Result.Profile == nil || job.Result.Profile.ID != 7 || job.Result.Profile.AccountStatus != "authenticated" ||
+				job.Result == nil || job.Result.Profile == nil || job.Result.Profile.ID != 7 || job.Result.Profile.AccountStatus != "authenticated" ||
 				job.Result.Profile.PlanType != "plus" || job.Result.Profile.SubscriptionExpiresAt != "2027-12-01T00:00:00Z" ||
 				status.Login.Rows[0].ID != 3 || status.Login.Rows[1].Email != selected {
 				t.Fatalf("incorrect warehouse result or account association: %s", raw)
@@ -117,9 +118,39 @@ func verifyWarehouseLogin(t *testing.T, transport *pluginv1.TransportClient) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
-	// A refresh is a live command over the real SDK transport. It must work
-	// without an email and must not replay the preceding login operation.
-	login.ActionCommand = config.ActionCommand{RequestID: "refresh-20261202-sdk", RuntimeID: initial.Login.RuntimeID, Type: "refresh"}
+	readFixtureRequests := func() []string {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, urls.Host+"/__fixture/requests", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var requests []string
+		if err := json.NewDecoder(response.Body).Decode(&requests); response.StatusCode != http.StatusOK || err != nil {
+			t.Fatalf("cannot read fixture requests: HTTP %d, %v", response.StatusCode, err)
+		}
+		return requests
+	}
+	assertDirectoryOnly := func(operation string, before []string) {
+		t.Helper()
+		requests := readFixtureRequests()
+		if len(requests) != len(before)+1 || requests[len(before)] != "GET /api/v1/admin/accounts" {
+			t.Fatalf("%s should only read the host directory: before=%v after=%v", operation, before, requests)
+		}
+	}
+	isPlatformUsage := func(usage *recovery.AccountUsage) bool {
+		return usage != nil && usage.StatusSource == "host_usage" && usage.CheckedAt == "2020-01-02T03:04:05Z" &&
+			usage.FiveHour != nil && usage.FiveHour.Utilization != nil && *usage.FiveHour.Utilization == 42.5 &&
+			usage.SevenDay != nil && usage.SevenDay.Utilization != nil && *usage.SevenDay.Utilization == 0
+	}
+	// Refresh over the SDK transport reads the host directory once, even if the command is submitted twice.
+	beforeRefresh := readFixtureRequests()
+	const refreshID = "refresh-20261202-sdk"
+	login.ActionCommand = config.ActionCommand{RequestID: refreshID, RuntimeID: initial.Login.RuntimeID, Type: "refresh"}
 	apply(login)
 	apply(login)
 	for {
@@ -132,23 +163,82 @@ func verifyWarehouseLogin(t *testing.T, transport *pluginv1.TransportClient) {
 			t.Fatalf("directory refresh failed across SDK transport: %s", raw)
 		}
 		if job.Status == "done" && len(status.Login.Rows) == 2 {
-			if status.Login.Enabled || status.Login.Running || job.Action != "refresh" || job.Email != "" || status.Login.Rows[1].Email != selected {
+			row := status.Login.Rows[1]
+			if status.Login.Enabled || status.Login.Running || job.RequestID != refreshID || job.Action != "refresh" || job.Email != "" || job.Result != nil ||
+				row.Email != selected || row.PlanType != "plus" || row.SubscriptionExpiresAt != "2027-12-01T00:00:00Z" ||
+				row.StatusSource != "host_saved_credentials" || !isPlatformUsage(row.Usage) || strings.Contains(raw, "fixture-private-usage-metadata") {
 				t.Fatalf("incorrect directory refresh result: %s", raw)
 			}
-			if len(job.Result.Profiles) != 2 {
-				t.Fatalf("refresh did not actively query platform accounts: %s", raw)
-			}
-			for _, profile := range job.Result.Profiles {
-				if profile.PlanType != "pro" || profile.SubscriptionExpiresAt != "" || profile.Usage == nil ||
-					profile.Usage.FiveHour == nil || *profile.Usage.FiveHour.Utilization != 0 {
-					t.Fatalf("refresh published stored data instead of current upstream quota: %s", raw)
-				}
-			}
-			return
+			assertDirectoryOnly("refresh", beforeRefresh)
+			break
 		}
 		select {
 		case <-ctx.Done():
 			t.Fatalf("directory refresh timed out: %s", raw)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	beforeUsage := readFixtureRequests()
+	const usageID = "usage-platform-sdk"
+	login.ActionCommand = config.ActionCommand{RequestID: usageID, RuntimeID: initial.Login.RuntimeID, Email: selected, Type: "usage"}
+	apply(login)
+	apply(login)
+	for {
+		status, raw := readStatus()
+		if len(status.Login.Jobs) != 3 {
+			t.Fatalf("expected a single usage action across SDK transport: %s", raw)
+		}
+		job := status.Login.Jobs[2]
+		if job.Status == "failed" {
+			t.Fatalf("platform usage read failed across SDK transport: %s", raw)
+		}
+		if job.Status == "done" {
+			if status.Login.Enabled || status.Login.Running || job.RequestID != usageID || job.Action != "usage" || job.Email != selected ||
+				job.Result == nil || job.Result.Profile == nil || job.Result.Profile.ID != 7 || job.Result.Profile.Email != selected ||
+				job.Result.Profile.AccountStatus != "" || job.Result.Profile.PlanType != "" || !isPlatformUsage(job.Result.Usage) || strings.Contains(raw, "fixture-private-usage-metadata") {
+				t.Fatalf("incorrect saved platform usage result: %s", raw)
+			}
+			assertDirectoryOnly("usage", beforeUsage)
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("platform usage read timed out: %s", raw)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	beforePlan := readFixtureRequests()
+	const planID = "plan-platform-sdk"
+	login.ActionCommand = config.ActionCommand{RequestID: planID, RuntimeID: initial.Login.RuntimeID, Email: selected, Type: "plan"}
+	apply(login)
+	apply(login)
+	for {
+		status, raw := readStatus()
+		if len(status.Login.Jobs) != 4 {
+			t.Fatalf("expected a single plan read across SDK transport: %s", raw)
+		}
+		job := status.Login.Jobs[3]
+		if job.Status == "failed" {
+			t.Fatalf("platform plan read failed across SDK transport: %s", raw)
+		}
+		if job.Status == "done" {
+			if status.Login.Enabled || status.Login.Running || job.RequestID != planID || job.Action != "plan" || job.Email != selected ||
+				job.Result == nil || job.Result.Profile == nil || job.Result.Usage != nil || len(status.Login.Rows) != 2 {
+				t.Fatalf("incorrect platform plan read result: %s", raw)
+			}
+			profile, row := job.Result.Profile, status.Login.Rows[1]
+			if profile.ID != 7 || profile.Email != selected || profile.StatusSource != "host_saved_credentials" ||
+				profile.PlanType != "plus" || profile.SubscriptionExpiresAt != "2027-12-01T00:00:00Z" || profile.AccountStatus != "" ||
+				row.ID != profile.ID || row.Email != profile.Email || row.PlanType != profile.PlanType ||
+				row.SubscriptionExpiresAt != profile.SubscriptionExpiresAt || !isPlatformUsage(row.Usage) {
+				t.Fatalf("plan read must report the saved platform plan and expiry: %s", raw)
+			}
+			assertDirectoryOnly("plan", beforePlan)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("platform plan read timed out: %s", raw)
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -161,11 +251,11 @@ type warehouseIntegrationStatus struct {
 		RuntimeID string                     `json:"runtime_id"`
 		Rows      []recovery.PlatformAccount `json:"platform_accounts"`
 		Jobs      []struct {
-			RequestID string                `json:"request_id"`
-			Email     string                `json:"email"`
-			Action    string                `json:"action"`
-			Status    string                `json:"status"`
-			Result    recovery.ActionResult `json:"result"`
+			RequestID string                 `json:"request_id"`
+			Email     string                 `json:"email"`
+			Action    string                 `json:"action"`
+			Status    string                 `json:"status"`
+			Result    *recovery.ActionResult `json:"result"`
 		} `json:"action_jobs"`
 	} `json:"auto_login"`
 }

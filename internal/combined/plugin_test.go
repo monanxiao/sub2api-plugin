@@ -101,7 +101,7 @@ func TestIndependentSwitchesAndRejectedCombinedUpdate(t *testing.T) {
 	assertSwitches(true, false)
 }
 
-func TestCombinedTestConfigOnlyValidates(t *testing.T) {
+func TestCombinedTestConfigRequiresHostAndValidSettings(t *testing.T) {
 	p := New()
 	t.Cleanup(p.Close)
 	ctx := context.Background()
@@ -111,8 +111,8 @@ func TestCombinedTestConfigOnlyValidates(t *testing.T) {
 	}
 	for _, raw := range []string{`{}`, `{"manual_request_id":"fixture-valid"}`, `{"auto_login":` + loginFixture + `}`} {
 		response, err := p.TestConfig(ctx, &pluginv1.TestConfigRequest{ConfigJson: []byte(raw)})
-		if err != nil || !response.GetSuccess() {
-			t.Fatalf("validating saved configuration while no host service is bound: %v", err)
+		if err != nil || response.GetSuccess() || !strings.Contains(response.GetMessage(), "智商检测") || !strings.Contains(response.GetMessage(), "掉线巡检") || response.GetStatusJson() == "" {
+			t.Fatalf("configuration test without a host should report both unavailable directories: %v, %v", response, err)
 		}
 	}
 	response, err := p.TestConfig(ctx, &pluginv1.TestConfigRequest{ConfigJson: []byte(`{"auto_login":{"unknown":true}}`)})

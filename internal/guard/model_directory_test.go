@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +12,7 @@ import (
 	"iqguard/internal/config"
 )
 
-func TestUnconfirmedModelBlocksManualAndScheduledDetection(t *testing.T) {
+func TestModelAvailabilityIsCheckedWhenDetectionRuns(t *testing.T) {
 	good, unconfirmed := guardTestAccount(41), guardTestAccount(42)
 	limited := guardTestAccount(43)
 	limited.MetadataJson = mustGuardJSON(t, map[string]any{"RateLimitResetAt": time.Now().Add(time.Hour)})
@@ -22,148 +20,133 @@ func TestUnconfirmedModelBlocksManualAndScheduledDetection(t *testing.T) {
 	c := guardTestConfig()
 	c.DisableOnFailure = false
 	p := guardTestPlugin(newGuardTestHostClient(t, host), c)
-	p.modelConfirmations = nil
 	p.runtimeID = "model-confirmation-runtime"
-	var catalogCalls atomic.Int32
-	var allowAll atomic.Bool
+	var checked, probed []int64
+	allowAll := false
 	p.modelCheck = func(_ context.Context, identity *pluginv1.ResolveOutboundIdentityResponse, cfg config.Config) (string, error) {
-		catalogCalls.Add(1)
-		if identity.AccountId != good.Id && !allowAll.Load() {
-			return "", errors.New("model response included test-only-secret")
+		checked = append(checked, identity.AccountId)
+		if identity.AccountId == unconfirmed.Id && !allowAll {
+			return "", errors.New("fixture model is unavailable")
 		}
 		return cfg.Model, nil
 	}
-	var probed []int64
 	p.probe = func(_ context.Context, identity *pluginv1.ResolveOutboundIdentityResponse, _ config.Config, q config.Question) (string, error) {
 		probed = append(probed, identity.AccountId)
 		return q.Answer, nil
 	}
+	applyManual := func(id string, targets ...int64) {
+		t.Helper()
+		command := c
+		command.ManualAccountIDs = targets
+		command.ManualRequestID, command.ManualRuntimeID = id, p.runtimeID
+		response, err := p.ApplyConfig(context.Background(), &pluginv1.ApplyConfigRequest{ConfigJson: mustGuardJSON(t, command)})
+		if err != nil || !response.GetApplied() {
+			t.Fatalf("start manual detection: %v, %v", response, err)
+		}
+		waitGuardIdle(t, p)
+	}
+	assertOperations := func(wantChecked, wantProbed []int64) {
+		t.Helper()
+		if !reflect.DeepEqual(checked, wantChecked) || !reflect.DeepEqual(probed, wantProbed) {
+			t.Fatalf("detection operations: checked=%v probed=%v, want checked=%v probed=%v", checked, probed, wantChecked, wantProbed)
+		}
+	}
 
-	selected := c
-	selected.ManualAccountIDs = []int64{unconfirmed.Id}
-	selected.ManualRequestID, selected.ManualRuntimeID = "unconfirmed", p.runtimeID
-	pending := readDirectoryTestStatus(t, p).Rows[1]
-	if pending.CanCheck || pending.State != accountModelUnavailable || pending.SkipReason != modelPendingReason {
-		t.Fatalf("expected a disabled pending row before preflight, got %+v", pending)
-	}
-	if got, err := p.ApplyConfig(context.Background(), &pluginv1.ApplyConfigRequest{ConfigJson: mustGuardJSON(t, selected)}); err != nil || got.GetApplied() || !strings.Contains(got.GetMessage(), "#42") {
-		t.Fatalf("manual RPC accepted an unconfirmed account: %v, %v", got, err)
-	}
 	p.refreshDirectory()
-	beforeCalls, beforeResolved := host.observedCalls()
 	rows := readDirectoryTestStatus(t, p).Rows
-	afterCalls, afterResolved := host.observedCalls()
-	if !reflect.DeepEqual(beforeCalls, afterCalls) || !reflect.DeepEqual(beforeResolved, afterResolved) || catalogCalls.Load() != 2 || len(probed) != 0 {
-		t.Fatalf("expected only eligible catalog queries at refresh and no Health I/O: before=%v after=%v catalog=%d probes=%v", beforeCalls, afterCalls, catalogCalls.Load(), probed)
+	if len(rows) != 3 || !rows[0].CanCheck || !rows[1].CanCheck || rows[1].State != accountNormal || rows[1].CheckState != accountUnchecked || rows[2].CanCheck || rows[2].State != accountRateLimited {
+		t.Fatalf("unexpected host directory states: %+v", rows)
 	}
-	if !rows[0].CanCheck || rows[0].State != accountNormal || rows[0].CheckState != accountUnchecked || rows[1].CanCheck || rows[1].State != accountModelUnavailable || rows[1].SkipReason != modelUnavailableReason || rows[2].CanCheck || rows[2].State != accountRateLimited {
-		t.Fatalf("unexpected directory model states %+v", rows)
-	}
-	status, _ := p.Health(context.Background(), &pluginv1.HealthRequest{})
-	if strings.Contains(status.GetStatusJson(), "test-only-secret") {
-		t.Fatal("health leaked a model response detail")
-	}
-	if got, err := p.ApplyConfig(context.Background(), &pluginv1.ApplyConfigRequest{ConfigJson: mustGuardJSON(t, selected)}); err != nil || got.GetApplied() || !strings.Contains(got.GetMessage(), "#42") {
-		t.Fatalf("manual RPC accepted a model failure: %v, %v", got, err)
+	assertOperations(nil, nil)
+
+	applyManual("without-model-confirmation", unconfirmed.Id)
+	assertOperations([]int64{unconfirmed.Id}, nil)
+	row := readDirectoryTestStatus(t, p).Rows[1]
+	if !row.CanCheck || row.State != accountNormal || row.CheckState != accountCheckSkipped || row.LastResult != "skipped" {
+		t.Fatalf("model unavailability should be recorded as a skipped detection: %+v", row)
 	}
 
-	all := c
-	all.ManualRequestID, all.ManualRuntimeID = "all-confirmed", p.runtimeID
-	if got, err := p.ApplyConfig(context.Background(), &pluginv1.ApplyConfigRequest{ConfigJson: mustGuardJSON(t, all)}); err != nil || !got.GetApplied() {
-		t.Fatalf("start manual bulk detection: %v, %v", got, err)
-	}
-	waitGuardIdle(t, p)
+	applyManual("all-eligible")
+	assertOperations([]int64{unconfirmed.Id, good.Id, unconfirmed.Id}, []int64{good.Id})
+	allowAll = true
 	due := guardTestStart.Add(5 * time.Minute)
+	p.mu.Lock()
 	p.next = due
+	p.mu.Unlock()
 	p.tick(due)
 	waitGuardIdle(t, p)
-	if !reflect.DeepEqual(probed, []int64{good.Id, good.Id}) || catalogCalls.Load() != 4 {
-		t.Fatalf("bulk/scheduled detection called an unconfirmed account: probes=%v catalogs=%d", probed, catalogCalls.Load())
-	}
-	allowAll.Store(true)
-	p.refreshDirectory()
-	if a := readDirectoryTestStatus(t, p).Rows[1]; !a.CanCheck || a.State != accountNormal {
-		t.Fatalf("restored model availability did not enable detection: %+v", a)
+	assertOperations([]int64{unconfirmed.Id, good.Id, unconfirmed.Id, good.Id, unconfirmed.Id}, []int64{good.Id, good.Id, unconfirmed.Id})
+	row = readDirectoryTestStatus(t, p).Rows[1]
+	if !row.CanCheck || row.State != accountNormal || row.CheckState != accountNormal || row.LastResult != "pass" {
+		t.Fatalf("a later round did not retry the account with the recovered model: %+v", row)
 	}
 }
 
-func TestModelConfigurationCancelsPreviousConfirmation(t *testing.T) {
-	host := &guardTestHost{accounts: []*pluginv1.AccountInfo{guardTestAccount(42)}}
-	c := guardTestConfig()
-	p := guardTestPlugin(newGuardTestHostClient(t, host), c)
-	oldStarted := make(chan struct{})
-	oldCanceled := make(chan struct{})
-	newStarted := make(chan struct{})
-	newRelease := make(chan struct{})
-	var signalNewStart sync.Once
-	t.Cleanup(func() {
-		p.mu.Lock()
-		p.resetModelDirectoryLocked()
-		p.mu.Unlock()
-	})
-	p.modelCheck = func(ctx context.Context, _ *pluginv1.ResolveOutboundIdentityResponse, cfg config.Config) (string, error) {
-		if cfg.Model == c.Model {
-			close(oldStarted)
-			<-ctx.Done()
-			close(oldCanceled)
-			return cfg.Model, nil // A canceled callback must not certify this model.
-		}
-		signalNewStart.Do(func() { close(newStarted) })
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-newRelease:
-			return cfg.Model, nil
-		}
+func TestDirectoryReadIsReplacedWhenSettingsChange(t *testing.T) {
+	for _, setting := range []string{"model", "connection"} {
+		t.Run(setting, func(t *testing.T) {
+			oldAccount, currentAccount := guardTestAccount(41), guardTestAccount(42)
+			host := &guardTestHost{accounts: []*pluginv1.AccountInfo{oldAccount}}
+			client := newGuardTestHostClient(t, host)
+			c := guardTestConfig()
+			p := guardTestPlugin(client, c)
+			blocking := &racingDirectoryRefreshHost{
+				HostServiceClient: client,
+				oldStarted:        make(chan struct{}), oldCanceled: make(chan struct{}), oldRelease: make(chan struct{}),
+				freshStarted: make(chan struct{}), freshRelease: make(chan struct{}),
+				oldList: []*pluginv1.AccountInfo{oldAccount}, freshList: []*pluginv1.AccountInfo{currentAccount},
+			}
+			p.host = blocking
+			var releaseOldOnce, releaseFreshOnce sync.Once
+			releaseOld := func() { releaseOldOnce.Do(func() { close(blocking.oldRelease) }) }
+			releaseFresh := func() { releaseFreshOnce.Do(func() { close(blocking.freshRelease) }) }
+			defer releaseOld()
+			defer releaseFresh()
+			oldDone := make(chan struct{})
+			go func() { p.refreshDirectory(); close(oldDone) }()
+			waitDirectoryRefreshSignal(t, blocking.oldStarted)
+
+			apply := func(cfg config.Config) {
+				t.Helper()
+				response, err := p.ApplyConfig(context.Background(), &pluginv1.ApplyConfigRequest{ConfigJson: mustGuardJSON(t, cfg)})
+				if err != nil || !response.GetApplied() {
+					t.Fatalf("save configuration: %v, %v", response, err)
+				}
+			}
+			apply(c)
+			select {
+			case <-blocking.oldCanceled:
+				t.Fatal("saving unchanged settings canceled the directory read")
+			default:
+			}
+			changed := c
+			if setting == "model" {
+				changed.Model = "fixture-different-model"
+			} else {
+				changed.AdminBaseURL = "http://127.0.0.1:8123"
+			}
+			apply(changed)
+			waitDirectoryRefreshSignal(t, blocking.oldCanceled)
+			waitDirectoryRefreshSignal(t, blocking.freshStarted)
+			releaseFresh()
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				rows := readDirectoryTestStatus(t, p).Rows
+				if len(rows) == 1 && rows[0].ID == currentAccount.Id && rows[0].CanCheck {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("replacement directory was not applied: %+v", rows)
+				}
+				time.Sleep(time.Millisecond)
+			}
+			releaseOld()
+			waitDirectoryRefreshSignal(t, oldDone)
+			if rows := readDirectoryTestStatus(t, p).Rows; len(rows) != 1 || rows[0].ID != currentAccount.Id || !rows[0].CanCheck {
+				t.Fatalf("old directory response replaced the new directory: %+v", rows)
+			}
+		})
 	}
-	oldDone := make(chan struct{})
-	go func() { p.refreshDirectory(); close(oldDone) }()
-	waitSignal := func(signal <-chan struct{}) {
-		t.Helper()
-		select {
-		case <-signal:
-		case <-time.After(3 * time.Second):
-			t.Fatal("directory model confirmation did not reach expected stage")
-		}
-	}
-	waitSignal(oldStarted)
-	if a := readDirectoryTestStatus(t, p).Rows[0]; !a.CanCheck {
-		t.Fatalf("fixture lost positive confirmation for the current model: %+v", a)
-	}
-	newConfig := c
-	newConfig.Model = "fixture-different-model"
-	apply := func(cfg config.Config) {
-		t.Helper()
-		res, err := p.ApplyConfig(context.Background(), &pluginv1.ApplyConfigRequest{ConfigJson: mustGuardJSON(t, cfg)})
-		if err != nil || !res.GetApplied() {
-			t.Fatalf("save model configuration: %v, %v", res, err)
-		}
-	}
-	apply(c)
-	select {
-	case <-oldCanceled:
-		t.Fatal("a save of the same model canceled the current confirmation")
-	default:
-	}
-	apply(newConfig)
-	waitSignal(oldCanceled)
-	waitSignal(oldDone)
-	if a := readDirectoryTestStatus(t, p).Rows[0]; a.CanCheck || a.State != accountModelUnavailable {
-		t.Fatalf("previous model confirmation remained usable: %+v", a)
-	}
-	// If the replacement request raced with cancellation, the recurring refresh
-	// starts it on the next tick. Drive that refresh explicitly in this fixture.
-	go p.refreshDirectory()
-	waitSignal(newStarted)
-	close(newRelease)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if a := readDirectoryTestStatus(t, p).Rows[0]; a.CanCheck && a.State == accountNormal {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("replacement model did not become ready")
 }
 
 func TestDelayedDirectoryResponseCannotReplaceNewerEligibility(t *testing.T) {
@@ -173,8 +156,8 @@ func TestDelayedDirectoryResponseCannotReplaceNewerEligibility(t *testing.T) {
 	host := &guardTestHost{accounts: []*pluginv1.AccountInfo{active}}
 	p := guardTestPlugin(newGuardTestHostClient(t, host), guardTestConfig())
 	p.mu.Lock()
-	p.applyDirectoryLocked(2, &pluginv1.ListAccountsResponse{Accounts: []*pluginv1.AccountInfo{limited}}, nil)
-	p.applyDirectoryLocked(1, &pluginv1.ListAccountsResponse{Accounts: []*pluginv1.AccountInfo{active}}, nil)
+	p.applyDirectoryLocked(2, &directorySnapshot{Accounts: []*pluginv1.AccountInfo{limited}}, nil)
+	p.applyDirectoryLocked(1, &directorySnapshot{Accounts: []*pluginv1.AccountInfo{active}}, nil)
 	p.applyDirectoryLocked(1, nil, errors.New("delayed earlier failed query"))
 	p.mu.Unlock()
 	got := readDirectoryTestStatus(t, p)

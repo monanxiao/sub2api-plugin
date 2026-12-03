@@ -3,27 +3,35 @@
 const assert = require('node:assert/strict');
 
 const checkedAt = '2026-12-01T03:45:00Z';
-const modelPendingId = 47;
+const temporarilyPausedId = 47;
 const deniedNormalId = 48;
 const readyAccountIds = new Set([42, 43, 45]);
 const accountRows = [
   { id: 42, name: '通过账号', can_check: true, state: 'normal', state_label: '正常',
+    plan_type: 'Plus', subscription_expires_at: '2027-09-01',
+    usage: { five_hour: { utilization: 0 }, seven_day: { utilization: 72.5 }, checked_at: checkedAt },
     check_state: 'normal', check_state_label: '正常', last_checked_at: checkedAt, last_result: 'pass' },
   { id: 43, name: '复检账号', can_check: true, schedulable: false, state: 'normal', state_label: '正常',
+    plan_type: 'Team', subscription_expires_at: '2027-09-01T17:15:00Z',
+    usage: { seven_day: { utilization: 0 }, checked_at: checkedAt },
     check_state: 'degraded', check_state_label: '降智', last_checked_at: checkedAt, last_result: 'fail' },
   { id: 44, name: '等待账号', can_check: false, state: 'rate_limited', state_label: '限流',
     skip_reason: '账号限流尚未解除' },
   { id: 45, name: '新增账号', can_check: true, state: 'normal', state_label: '正常' },
   { id: 46, name: '状态未知账号', can_check: false, state: 'unknown', state_label: '状态未知',
-    skip_reason: '账号状态字段无法解析' },
+    skip_reason: '账号状态字段无法解析', check_state: 'skipped', check_state_label: '已跳过',
+    check_reason: '无法确认账号是否支持 gpt-5（上游模型列表请求失败或超时），已跳过检测',
+    last_checked_at: checkedAt, last_result: 'skipped' },
   // Conflicting fields exercise the frontend guard along with the normal server response.
-  { id: modelPendingId, name: '模型待确认账号', can_check: true, state: 'model_unavailable', state_label: '模型未确认',
-    skip_reason: '当前模型可用性待确认', check_state: 'normal', check_state_label: '正常',
-    last_checked_at: checkedAt, last_result: 'pass' },
+  { id: temporarilyPausedId, name: '临时暂停账号', can_check: true, state: 'abnormal', state_label: '异常',
+    skip_reason: '账号临时异常暂停尚未解除', check_state: 'skipped', check_state_label: '已跳过',
+    check_reason: '账号模型列表未包含 gpt-5，已跳过检测', last_checked_at: checkedAt, last_result: 'skipped' },
   { id: deniedNormalId, name: '权限待确认账号', can_check: false, state: 'normal', state_label: '正常',
-    skip_reason: '账号当前不可检测' },
+    skip_reason: '账号当前不可检测', check_state: 'skipped', check_state_label: '已跳过',
+    check_reason: '账号出站身份不可用（不支持的身份或账号状态已变化）', last_checked_at: checkedAt, last_result: 'skipped' },
   { id: 49, name: '过载账号', can_check: false, state: 'overloaded', state_label: '过载',
-    skip_reason: '账号过载尚未解除' },
+    skip_reason: '账号过载尚未解除', check_state: 'skipped', check_state_label: '已跳过',
+    last_checked_at: checkedAt, last_result: 'skipped' },
 ].map((account) => ({ platform: 'openai', account_type: 'oauth', status: 'active', schedulable: true,
   check_state: 'unchecked', check_state_label: '未检测', ...account }));
 
@@ -48,19 +56,36 @@ async function testAccountTable(browser, origin, errors, { collectBrowserErrors,
     assert.equal(await panel.getByText('巡检状态', { exact: true }).count(), 0);
     assert.equal(await panel.locator('#directory-summary, #next-check').count(), 0);
     assert.doesNotMatch(await panel.innerText(), /个可检测|下次检测/u);
-    assert.equal(await table.getByRole('columnheader').count(), 6);
+    assert.deepEqual(await table.getByRole('columnheader').allTextContents(), [
+      '账号', '账号状态', '套餐', '套餐到期', '用量', '检测结果', '最近检测', '说明', '操作',
+    ]);
+    const platformFields = new Map([
+      [42, ['Plus', '2027-09-01', '5小时 0% · 7天 72.5%']],
+      [43, ['Team', '2027/9/2 01:15:00', '7天 0%']],
+    ]);
     assert.equal(await rowButtons.count(), accountRows.length);
     for (const account of accountRows) {
       const row = rowFor(account);
       const action = row.getByRole('button');
       const cells = row.getByRole('cell');
+      assert.equal(await cells.count(), 9);
       assert.equal(await cells.nth(1).innerText(), account.state_label);
-      assert.equal(await cells.nth(2).innerText(), account.check_state_label);
+      const platformValues = await Promise.all([2, 3, 4].map((index) => cells.nth(index).innerText()));
+      assert.deepEqual(platformValues, platformFields.get(account.id) || ['未知', '未知', '未知']);
+      const checkCell = cells.nth(5);
+      assert.equal(await checkCell.locator('.account-state').innerText(), account.check_state_label);
+      const checkReason = checkCell.locator('.detect-check-reason');
+      if (account.check_state === 'skipped') {
+        assert.equal(await checkReason.isVisible(), true);
+        assert.equal(await checkReason.innerText(), account.check_reason || '未记录具体原因，请重新检测');
+      } else {
+        assert.equal(await checkReason.count(), 0);
+      }
       assert.equal(await action.innerText(), '检测');
       const ready = readyAccountIds.has(account.id);
       assert.equal(await action.evaluate((button) => button instanceof HTMLButtonElement && button.disabled),
         !ready, `Unexpected disabled state for account ${account.id}`);
-      if (account.skip_reason) await row.getByText(account.skip_reason, { exact: true }).waitFor();
+      if (account.skip_reason) assert.equal(await cells.nth(7).innerText(), account.skip_reason);
       if (!ready) {
         const dispatched = await action.evaluate((button) => {
           let clicked = false;
@@ -72,10 +97,10 @@ async function testAccountTable(browser, origin, errors, { collectBrowserErrors,
       }
     }
 
-    const modelPending = rowFor(accountRows.find(({ id }) => id === modelPendingId)).getByRole('button');
+    const temporarilyPaused = rowFor(accountRows.find(({ id }) => id === temporarilyPausedId)).getByRole('button');
     const single = rowFor(accountRows.find(({ id }) => id === 43)).getByRole('button');
     const opacity = (action) => action.evaluate((button) => Number(getComputedStyle(button).opacity));
-    assert.ok(await opacity(modelPending) < await opacity(single), 'Disabled row action should be visually muted');
+    assert.ok(await opacity(temporarilyPaused) < await opacity(single), 'Disabled row action should be visually muted');
     assert.equal(await page.evaluate(() => window.requests.filter(({ type }) => type === 'config.save').length), 0);
     const [allBounds, refreshBounds, tableBounds] = await Promise.all([
       runAll.boundingBox(), refresh.boundingBox(), table.boundingBox(),
@@ -83,11 +108,51 @@ async function testAccountTable(browser, origin, errors, { collectBrowserErrors,
     assert.ok(Math.abs(refreshBounds.x - tableBounds.x) < 1 &&
       allBounds.x > refreshBounds.x && Math.abs(allBounds.y - refreshBounds.y) < 1 && allBounds.y < tableBounds.y,
       'Refresh and all-account detection should be above the table on the left');
+    const tableRegion = panel.getByRole('region', { name: '宿主目录账号', exact: true });
+    const { clientRight, regionRight, positions } = await tableRegion.evaluate((region) => {
+      const firstHeader = region.querySelector('thead th');
+      const actionHeader = region.querySelector('thead th:last-child');
+      const actionCell = region.querySelector('tbody .detect-row-action');
+      const button = actionCell.querySelector('button');
+      const bounds = region.getBoundingClientRect();
+      const clientRight = bounds.left + region.clientLeft + region.clientWidth;
+      const previousScroll = region.scrollLeft;
+      region.scrollLeft = region.scrollWidth;
+      const maxScroll = region.scrollLeft;
+      const positions = [0, maxScroll / 2, maxScroll].map((scrollLeft) => {
+        region.scrollLeft = scrollLeft;
+        const buttonBounds = button.getBoundingClientRect();
+        const buttonCenter = region.getRootNode().elementFromPoint(
+          (buttonBounds.left + buttonBounds.right) / 2, (buttonBounds.top + buttonBounds.bottom) / 2,
+        );
+        return {
+          scrollLeft: region.scrollLeft,
+          firstLeft: firstHeader.getBoundingClientRect().left,
+          headerRight: actionHeader.getBoundingClientRect().right,
+          cellRight: actionCell.getBoundingClientRect().right,
+          buttonRight: buttonBounds.right,
+          buttonReceivesPointer: button.contains(buttonCenter),
+        };
+      });
+      region.scrollLeft = previousScroll;
+      return { clientRight, regionRight: bounds.right, positions };
+    });
+    const [start, middle, end] = positions;
+    assert.ok(start.scrollLeft < middle.scrollLeft && middle.scrollLeft < end.scrollLeft, 'Desktop fixture must scroll horizontally');
+    assert.ok(start.firstLeft > middle.firstLeft && middle.firstLeft > end.firstLeft, 'The account column should move with horizontal scrolling');
+    // The scrollbar gutter can change the reported client width without moving the sticky edge.
+    assert.ok(start.headerRight >= clientRight - 1 && start.headerRight <= regionRight + 1, 'The action header should start at the right edge');
+    for (const position of positions) {
+      assert.ok(Math.abs(position.headerRight - start.headerRight) <= 1, 'The action header should stay at the right edge');
+      assert.ok(Math.abs(position.cellRight - position.headerRight) <= 1, 'The action cell should stay aligned with its header');
+      assert.ok(Math.abs(position.buttonRight - start.buttonRight) <= 1 && position.buttonRight <= regionRight + 1,
+        'The detection button should stay in the fixed action column');
+      assert.equal(position.buttonReceivesPointer, true, 'The fixed detection button should stay clickable');
+    }
     await screenshot(page, 'detect-accounts-desktop.png');
 
     if (!desktopOnly) {
       await page.setViewportSize({ width: 390, height: 750 });
-      const tableRegion = panel.getByRole('region', { name: '宿主目录账号', exact: true });
       assert.equal(await tableRegion.evaluate((region) => {
         const bounds = region.getBoundingClientRect();
         region.scrollLeft = region.scrollWidth;
@@ -121,34 +186,37 @@ async function testAccountTable(browser, origin, errors, { collectBrowserErrors,
     assert.notEqual(all.manual_request_id, manual.manual_request_id);
     await panel.locator('#run-now-all:enabled').waitFor();
 
-    await page.evaluate(({ modelPendingId, deniedNormalId }) => {
-      const remaining = new Set([modelPendingId, deniedNormalId]);
+    await page.evaluate(({ temporarilyPausedId, deniedNormalId }) => {
+      const remaining = new Set([temporarilyPausedId, deniedNormalId]);
       window.statusResponse.account_rows = window.statusResponse.account_rows.filter(({ id }) => remaining.has(id));
       window.statusResponse.directory_total = window.statusResponse.account_rows.length;
-    }, { modelPendingId, deniedNormalId });
+    }, { temporarilyPausedId, deniedNormalId });
     await refresh.click();
+    await panel.locator('#refresh-status:enabled').waitFor();
+    assert.equal(await panel.locator('#directory-message').count(), 0);
     await panel.locator('#run-now-all:disabled').waitFor();
+    await panel.locator('#account-page-status').getByText('第 1 / 1 页 · 共 2 条', { exact: true }).waitFor();
     assert.equal(await rowButtons.count(), 2);
     assert.equal(await body.locator('button:enabled').count(), 0);
-    assert.equal(await page.evaluate(() => window.saved.length), 3);
+    assert.equal(await page.evaluate(() => window.saved.length), 2);
 
     await page.evaluate((id) => {
       const account = window.statusResponse.account_rows.find((row) => row.id === id);
       Object.assign(account, { state: 'normal', state_label: '正常', can_check: true, skip_reason: '' });
-    }, modelPendingId);
+    }, temporarilyPausedId);
     await refresh.click();
     await panel.locator('#run-now-all:enabled').waitFor();
-    assert.equal(await modelPending.isEnabled(), true);
-    await modelPending.click();
-    const recovered = await savedConfig(page, 5);
-    assert.deepEqual(recovered.manual_account_ids, [modelPendingId]);
+    assert.equal(await temporarilyPaused.isEnabled(), true);
+    await temporarilyPaused.click();
+    const recovered = await savedConfig(page, 3);
+    assert.deepEqual(recovered.manual_account_ids, [temporarilyPausedId]);
     await panel.locator('#run-now-all:enabled').waitFor();
 
     await page.evaluate(() => { window.statusResponse.directory_error = '宿主账号列表读取失败'; });
     await refresh.click();
-    await panel.getByText('宿主账号列表读取失败', { exact: true }).waitFor();
-    await table.getByText('暂未取得宿主目录账号。', { exact: true }).waitFor();
+    await table.getByText('宿主账号列表读取失败', { exact: true }).waitFor();
     assert.equal(await rowButtons.count(), 0, 'A failed refresh must clear stale account actions');
+    assert.equal(await panel.locator('#directory-message').count(), 0);
     assert.equal(await runAll.isDisabled(), true);
   } finally {
     await page.close();
@@ -198,7 +266,7 @@ async function testAccountPagination(browser, origin, errors, { collectBrowserEr
     assert.equal(await runAll.isEnabled(), true, 'An eligible account on page two must enable all-account detection');
 
     await runAll.click();
-    const all = await savedConfig(page, 2);
+    const all = await savedConfig(page, 1);
     assert.deepEqual(all.manual_account_ids, []);
     await panel.locator('#run-now-all:enabled').waitFor();
     assert.equal(await panel.locator('#run-now-message').textContent(), '');
@@ -214,7 +282,7 @@ async function testAccountPagination(browser, origin, errors, { collectBrowserEr
     await screenshot(page, 'detect-pagination-desktop.png');
 
     await accountButton(20).click();
-    const single = await savedConfig(page, 3);
+    const single = await savedConfig(page, 2);
     assert.deepEqual(single.manual_account_ids, [120]);
     await panel.locator('#run-now-all:enabled').waitFor();
     assert.equal(await accountButton(20).isEnabled(), true);
@@ -255,7 +323,9 @@ async function testAccountPagination(browser, origin, errors, { collectBrowserEr
     assert.equal(await runAll.isDisabled(), true);
 
     await replaceRows([]);
-    await body.getByText('宿主目录暂无账号。', { exact: true }).waitFor();
+    const empty = body.getByRole('cell', { name: '宿主目录暂无账号。', exact: true });
+    await empty.waitFor();
+    assert.equal(await empty.getAttribute('colspan'), '9');
     assert.equal(await rowButtons.count(), 0);
     assert.equal(await previous.isDisabled(), true);
     assert.equal(await next.isDisabled(), true);

@@ -375,7 +375,6 @@ func TestManualAndScheduledFullRoundsSkipUnhealthyAccountsUntilCooldownEnds(t *t
 	h.mu.Lock()
 	h.accounts = []*pluginv1.AccountInfo{guardTestAccount(41), stopped, recovered}
 	h.mu.Unlock()
-	seedGuardTestModelConfirmations(p)
 	next, _ := guardTickStatus(p)
 	p.tick(next)
 	waitGuardIdle(t, p)

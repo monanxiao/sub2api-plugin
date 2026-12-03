@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -45,6 +44,10 @@ func (p *Plugin) ApplyAction(ctx context.Context, c config.Config) (bool, error)
 	c.ActionCommand = config.ActionCommand{}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.applyActionLocked(ctx, c, command)
+}
+
+func (p *Plugin) applyActionLocked(ctx context.Context, c config.Config, command config.ActionCommand) (bool, error) {
 	if p.runtimeID == "" || command.RuntimeID != p.runtimeID {
 		if !p.configured {
 			return false, nil
@@ -135,21 +138,10 @@ func (p *Plugin) runAction(ctx context.Context, cancel context.CancelFunc, c con
 	var message string
 	var err error
 	var rows []recovery.PlatformAccount
-	var profiles []recovery.AccountProfile
 	var checkedAt time.Time
 	if job.Action == "refresh" {
-		rows, profiles, checkedAt, err = recovery.ReadFreshPlatformAccounts(ctx, c)
-		result.Profiles = profiles
+		rows, checkedAt, err = recovery.ReadPlatformAccounts(ctx, c)
 		message = "平台账号已刷新"
-		failed := 0
-		for _, profile := range profiles {
-			if profile.StatusSource == "upstream_quota_unavailable" {
-				failed++
-			}
-		}
-		if failed > 0 {
-			message = fmt.Sprintf("平台账号已刷新；%d 个账号实时查询失败，请检查账号授权或上游连接", failed)
-		}
 	} else if job.Action == "login" {
 		c, err = p.managed.PrepareManual(ctx, c)
 		if err == nil {
@@ -163,7 +155,7 @@ func (p *Plugin) runAction(ctx context.Context, cancel context.CancelFunc, c con
 		message = "登录完成，已提交 OAuth 授权"
 	} else {
 		result, err = recovery.ReadWarehouseAccount(ctx, c, job.Email, job.Action)
-		message = "套餐查询完成"
+		message = "平台套餐已读取"
 		if job.Action == "usage" {
 			message = "用量查询完成"
 		}
@@ -183,9 +175,13 @@ func (p *Plugin) runAction(ctx context.Context, cancel context.CancelFunc, c con
 		job.Message = "配置已变更或插件已停止，操作结果待核验"
 		return
 	}
-	job.Result = &result
 	if job.Action == "refresh" {
 		p.directory.finishRead(rows, checkedAt, err, c.IntervalSeconds)
+		if err == nil {
+			p.platformRefreshedAt = job.FinishedAt
+		}
+	} else {
+		job.Result = &result
 	}
 	if err != nil {
 		job.Status, job.Message = "failed", err.Error()

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 	"time"
 
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
@@ -58,7 +57,6 @@ func (p *Plugin) modelReadinessLocked(id int64, signature [32]byte, model string
 func (p *Plugin) resetModelDirectoryLocked() {
 	p.modelDirectoryRevision++
 	p.modelConfirmations = nil
-	p.modelScanOffset = 0
 	p.directoryRefresh = time.Time{}
 	if p.directoryCancel != nil {
 		p.directoryCancel()
@@ -95,7 +93,7 @@ func resolveCheckIdentity(ctx context.Context, host pluginv1.HostServiceClient, 
 }
 
 // A delayed response cannot replace a more recent account-directory snapshot.
-func (p *Plugin) applyDirectoryLocked(sequence uint64, list *pluginv1.ListAccountsResponse, err error) {
+func (p *Plugin) applyDirectoryLocked(sequence uint64, list *directorySnapshot, err error) {
 	if sequence < p.directoryApplied {
 		return
 	}
@@ -126,21 +124,21 @@ func (p *Plugin) refreshDirectory() {
 
 // The caller reserves ownership under the mutex before starting network work.
 func (p *Plugin) beginDirectoryReadLocked(explicit bool) func() {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	p.directoryRunning, p.directoryCancel = true, cancel
 	p.directorySequence++
-	host, cfg, revision := p.host, p.config, p.modelDirectoryRevision
-	sequence, offset := p.directorySequence, p.modelScanOffset
+	readAccounts, cfg, revision := p.readAccounts, p.config, p.modelDirectoryRevision
+	sequence := p.directorySequence
 	if explicit {
 		p.directoryApplied = sequence
 	}
 	return func() {
 		defer cancel()
-		p.readDirectory(ctx, host, cfg, sequence, revision, offset, explicit)
+		p.readDirectory(ctx, readAccounts, cfg, sequence, revision, explicit)
 	}
 }
 
-func (p *Plugin) readDirectory(ctx context.Context, host pluginv1.HostServiceClient, cfg config.Config, sequence, revision uint64, offset int, explicit bool) {
+func (p *Plugin) readDirectory(ctx context.Context, readAccounts func(context.Context, config.Config) (*directorySnapshot, error), cfg config.Config, sequence, revision uint64, explicit bool) {
 	defer func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -162,70 +160,15 @@ func (p *Plugin) readDirectory(ctx context.Context, host pluginv1.HostServiceCli
 		}
 	}()
 
-	listCtx, listCancel := context.WithTimeout(ctx, 10*time.Second)
-	list, err := host.ListAccounts(listCtx, &pluginv1.ListAccountsRequest{Platform: "openai", AccountType: "oauth"})
-	listCancel()
+	list, err := readAccounts(ctx, cfg)
 	p.mu.Lock()
-	if ctx.Err() != nil || p.modelDirectoryRevision != revision || sequence < p.directoryApplied {
+	if p.modelDirectoryRevision != revision || sequence < p.directoryApplied {
 		p.mu.Unlock()
 		return
 	}
+	if ctx.Err() != nil {
+		list, err = nil, ctx.Err()
+	}
 	p.applyDirectoryLocked(sequence, list, err)
-	p.mu.Unlock()
-	if err != nil || list == nil || len(list.Accounts) == 0 {
-		return
-	}
-
-	// The cached rows are published first so catalog latency never blocks Health.
-	targets := make(chan *pluginv1.AccountInfo)
-	var workers sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		workers.Go(func() {
-			for a := range targets {
-				if ctx.Err() != nil {
-					return
-				}
-				started := time.Now()
-				checkCtx, checkCancel := context.WithTimeout(ctx, modelConfirmationTimeout)
-				identity, err := resolveCheckIdentity(checkCtx, host, a.Id)
-				var model string
-				if err == nil {
-					model, err = p.modelCheck(checkCtx, identity, cfg)
-				}
-				ready := err == nil && checkCtx.Err() == nil && strings.TrimSpace(model) != ""
-				checkCancel()
-				if ctx.Err() == nil {
-					var identitySignature [32]byte
-					if ready {
-						identitySignature = outboundIdentitySignature(identity)
-					}
-					p.recordModelConfirmation(a.Id, accountDirectorySignature(a), identitySignature, cfg.Model, revision, started, ready)
-				}
-			}
-		})
-	}
-	// Resume at the first account not dispatched if slow requests exhaust this
-	// batch's budget, so accounts late in the host's list also get confirmed.
-	count := len(list.Accounts)
-	next := 0
-outer:
-	for i := 0; i < count; i++ {
-		index := (offset + i) % count
-		a := list.Accounts[index]
-		if eligible, _ := accountEligibility(a, time.Now()); eligible {
-			select {
-			case targets <- a:
-			case <-ctx.Done():
-				next = index
-				break outer
-			}
-		}
-	}
-	close(targets)
-	workers.Wait()
-	p.mu.Lock()
-	if p.modelDirectoryRevision == revision {
-		p.modelScanOffset = next
-	}
 	p.mu.Unlock()
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 
 	pluginv1 "github.com/Wei-Shaw/sub2api/pkg/pluginapi/v1"
@@ -131,12 +132,6 @@ func (p *Plugin) ApplyConfig(ctx context.Context, request *pluginv1.ApplyConfigR
 	if config.AutoLogin.RequestID != "" && (hasIQCommand || p.iqSettings != nil && !bytes.Equal(iqSettings, p.iqSettings)) {
 		return &pluginv1.ApplyConfigResponse{Message: "账号仓库操作需要使用已保存的智商检测设置，并单独提交"}, nil
 	}
-	if (config.RefreshRequestID != "" || config.RefreshRuntimeID != "") && p.iqSettings != nil {
-		if !bytes.Equal(loginSettings, p.loginSettings) {
-			return &pluginv1.ApplyConfigResponse{Message: "刷新账号需要使用已保存的掉线巡检设置，并单独提交"}, nil
-		}
-		return p.Plugin.ApplyConfig(ctx, &pluginv1.ApplyConfigRequest{ConfigJson: iqRaw})
-	}
 	if handled, err := p.login.ApplyAction(ctx, config.AutoLogin); handled {
 		if err != nil {
 			return &pluginv1.ApplyConfigResponse{Message: err.Error()}, nil
@@ -153,13 +148,54 @@ func (p *Plugin) ApplyConfig(ctx context.Context, request *pluginv1.ApplyConfigR
 	return applied, nil
 }
 
-// TestConfig validates the saved settings. Immediate IQ runs use ApplyConfig's
-// existing manual_request_id and manual_runtime_id command instead.
-func (p *Plugin) TestConfig(_ context.Context, request *pluginv1.TestConfigRequest) (*pluginv1.TestConfigResponse, error) {
+// TestConfig actively checks the saved connection by reading account directories.
+// Health remains passive, and this operation never applies or persists settings.
+func (p *Plugin) TestConfig(ctx context.Context, request *pluginv1.TestConfigRequest) (*pluginv1.TestConfigResponse, error) {
 	if _, err := parseSettings(request.GetConfigJson()); err != nil {
 		return &pluginv1.TestConfigResponse{Message: err.Error()}, nil
 	}
-	return &pluginv1.TestConfigResponse{Success: true, Message: "智商检测和掉线巡检的配置格式有效"}, nil
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return &pluginv1.TestConfigResponse{Message: "插件进程已关闭"}, nil
+	}
+	iq := p.Plugin.RequestDirectoryRefresh(ctx)
+	loginErr := p.login.RequestDirectoryRefresh(ctx)
+	issues := make([]string, 0, 2)
+	if !iq.GetApplied() {
+		issues = append(issues, "智商检测："+iq.GetMessage())
+	}
+	if loginErr != nil {
+		issues = append(issues, "掉线巡检："+loginErr.Error())
+	}
+	status, err := p.Health(ctx, &pluginv1.HealthRequest{})
+	if err != nil {
+		return nil, err
+	}
+	var snapshot map[string]any
+	if err := json.Unmarshal([]byte(status.GetStatusJson()), &snapshot); err != nil {
+		return nil, err
+	}
+	snapshot["directory_refresh_accepted"] = iq.GetApplied()
+	if !iq.GetApplied() {
+		snapshot["directory_refresh_error"] = iq.GetMessage()
+	}
+	login, _ := snapshot["auto_login"].(map[string]any)
+	if login != nil {
+		login["directory_refresh_accepted"] = loginErr == nil
+		if loginErr != nil {
+			login["directory_refresh_error"] = loginErr.Error()
+		}
+	}
+	resultStatus, err := json.Marshal(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	message := "已提交账号目录读取，请查看各页刷新结果。"
+	if len(issues) != 0 {
+		message = strings.Join(issues, "；")
+	}
+	return &pluginv1.TestConfigResponse{Success: iq.GetApplied() || loginErr == nil, Message: message, StatusJson: string(resultStatus)}, nil
 }
 
 func (p *Plugin) Health(ctx context.Context, request *pluginv1.HealthRequest) (*pluginv1.HealthResponse, error) {

@@ -63,6 +63,9 @@
   let directorySubmitting = false;
   let directoryRequest = null;
   let directoryLoading = false;
+  let directoryError = '';
+  let directoryRefreshError = '';
+  let directoryRefreshErrorReadAt = -Infinity;
   let directoryRuntime = '';
   let directoryReadAt = -Infinity;
   let clearingRecords = false;
@@ -170,12 +173,6 @@
 
   function runtimeMessage(message, kind = '') {
     const element = get('runtime-message');
-    element.textContent = text(message);
-    element.className = `hint ${kind}`;
-  }
-
-  function directoryMessage(message, kind = '') {
-    const element = get('directory-message');
     element.textContent = text(message);
     element.className = `hint ${kind}`;
   }
@@ -347,7 +344,6 @@
     check_error: '检测异常',
     degraded: '降智',
     expired: '已到期',
-    model_unavailable: '模型未确认',
     normal: '正常',
     overloaded: '过载',
     paused: '已停用',
@@ -374,13 +370,7 @@
     if (!Array.isArray(status.accounts)) return null;
     const skipped = Array.isArray(status.skipped_accounts) ? status.skipped_accounts : [];
     return [
-      ...status.accounts.filter(Boolean).map((account) => ({
-        ...account,
-        state: 'unknown',
-        state_label: '',
-        can_check: false,
-        skip_reason: '宿主未返回模型确认状态',
-      })),
+      ...status.accounts.filter(Boolean).map((account) => ({ ...account, state: 'normal', can_check: true })),
       ...skipped.filter(Boolean).map((account) => ({ ...account, can_check: false, skip_reason: account.reason })),
     ];
   }
@@ -394,6 +384,22 @@
     badge.textContent = text(label) || accountStateLabels[state];
     cell.append(badge);
     row.append(cell);
+    return cell;
+  }
+
+  function accountSubscriptionExpiry(value) {
+    if (typeof value !== 'string' || !value || !Number.isFinite(Date.parse(value))) return '未知';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+    return formatDate(value);
+  }
+
+  function accountPlatformUsage(usage) {
+    const windows = [];
+    for (const [key, label] of [['five_hour', '5小时'], ['seven_day', '7天']]) {
+      const used = usage?.[key]?.utilization;
+      if (Number.isFinite(used) && used >= 0) windows.push(`${label} ${used}%`);
+    }
+    return windows.join(' · ') || '未知';
   }
 
   function accountTableRow(account) {
@@ -404,7 +410,17 @@
     tableCell(row, accountLabel, 'detect-account-name');
 
     accountStateCell(row, account.state, account.state_label, 'unknown');
-    accountStateCell(row, account.check_state, account.check_state_label, 'unchecked');
+    tableCell(row, text(account.plan_type) || '未知', 'detect-account-plan');
+    tableCell(row, accountSubscriptionExpiry(account.subscription_expires_at), 'record-time');
+    tableCell(row, accountPlatformUsage(account.usage), 'detect-account-usage');
+    row.lastElementChild.title = account.usage ? `平台已记录用量\n采样时间 ${formatDate(account.usage.checked_at)}` : '';
+    const checkCell = accountStateCell(row, account.check_state, account.check_state_label, 'unchecked');
+    if (account.check_state === 'skipped' || account.last_result === 'skipped') {
+      const detail = document.createElement('small');
+      detail.className = 'detect-check-reason';
+      detail.textContent = text(account.check_reason).replace(/^已跳过模型检测[：:]\s*/, '') || '未记录具体原因，请重新检测';
+      checkCell.append(detail);
+    }
 
     tableCell(row, formatDate(account.last_checked_at), 'record-time');
     const reason = text(account.skip_reason) || (!canDetectAccount(account) ? '当前不可检测' :
@@ -433,11 +449,11 @@
     accountPage = page;
 
     const pageAccounts = accounts.slice((page - 1) * accountPageSize, page * accountPageSize);
-    const key = JSON.stringify([savedTimezone, page, directoryAccounts === null, pageAccounts]);
+    const key = JSON.stringify([savedTimezone, page, directoryAccounts === null, directoryError, pageAccounts]);
     if (key !== renderedDirectoryKey) {
       renderedDirectoryKey = key;
-      const emptyMessage = directoryAccounts ? '宿主目录暂无账号。' : '暂未取得宿主目录账号。';
-      showTable('detect-account-rows', 6, pageAccounts.map(accountTableRow), emptyMessage);
+      const emptyMessage = directoryError || (directoryAccounts ? '宿主目录暂无账号。' : '暂未取得宿主目录账号。');
+      showTable('detect-account-rows', 9, pageAccounts.map(accountTableRow), emptyMessage);
     }
 
     get('account-prev').disabled = page === 1;
@@ -450,14 +466,19 @@
     updateButtons();
   }
 
-  function updateDirectory(status, fallback = '', kind = '') {
-    const rows = directoryRows(status);
+  function updateDirectory(status, fallback = '') {
+    const availableRows = directoryRows(status);
+    if (directoryRefreshError && availableRows !== null &&
+        Date.parse(status.directory_last_read) > directoryRefreshErrorReadAt) {
+      directoryRefreshError = '';
+    }
+    const rows = directoryRefreshError ? null : availableRows;
     directoryAccounts = rows?.filter((account) => Number.isSafeInteger(account?.id) && account.id > 0) ?? null;
     eligibleAccountIds.clear();
     for (const account of directoryAccounts || []) {
       if (canDetectAccount(account)) eligibleAccountIds.add(account.id);
     }
-    directoryMessage(status?.directory_error || fallback, status?.directory_error ? 'error' : kind);
+    directoryError = directoryRefreshError || text(status?.directory_error || fallback);
     renderAccountPage();
   }
 
@@ -829,19 +850,18 @@
       const changedRuntime = runtimeId && runtimeId !== operation.runtimeId;
       if (changedRuntime) {
         directoryRequest = null;
-        updateDirectory(null, '插件运行实例已变化，请重新刷新。', 'error');
+        updateDirectory(null, '插件运行实例已变化，请重新刷新。');
         return;
       }
       if (healthyRuntime(snapshot) && refreshId === operation.id) {
         if (refreshing) {
           operation.verifyUntil = Date.now() + 15000;
-          directoryMessage('正在重新读取宿主账号并确认模型…');
           return;
         }
         if (refreshState === 'done' || refreshState === 'failed') {
           directoryRequest = null;
           if (refreshState === 'failed') {
-            updateDirectory(null, status.directory_error || '刷新宿主账号失败，请重试。', 'error');
+            updateDirectory(null, status.directory_error || '刷新宿主账号失败，请重试。');
             return;
           }
         }
@@ -849,9 +869,7 @@
       if (directoryRequest) {
         if (Date.now() >= operation.verifyUntil) {
           directoryRequest = null;
-          updateDirectory(null, operation.submitError || '未能确认宿主账号已刷新，请重试。', 'error');
-        } else if (readError || operation.submitError) {
-          directoryMessage('正在重新核对刷新结果…');
+          updateDirectory(null, '未能确认宿主账号已刷新，请重试。');
         }
         return;
       }
@@ -862,11 +880,10 @@
       directoryReadAt = -Infinity;
     }
     if (refreshing) {
-      directoryMessage('正在重新读取宿主账号并确认模型…');
       return;
     }
     if (!status) {
-      updateDirectory(null, readError || '启用插件后会自动读取宿主账号目录。', readError ? 'error' : '');
+      updateDirectory(null, readError || '启用插件后会自动读取宿主账号目录。');
       return;
     }
     const readAt = Date.parse(status.directory_last_read);
@@ -874,7 +891,7 @@
       if (readAt < directoryReadAt) return;
       directoryReadAt = readAt;
     }
-    updateDirectory(status, refreshState === 'done' ? '宿主账号已刷新。' : '', refreshState === 'done' ? 'success' : '');
+    updateDirectory(status);
   }
 
   function schedulePoll() {
@@ -931,7 +948,7 @@
   async function requestDirectoryRefresh() {
     if (stopped || operationBusy()) return;
     directorySubmitting = true;
-    directoryMessage('正在重新读取宿主账号并确认模型…');
+    directoryRefreshError = '';
     updateButtons();
     try {
       await statusRequest;
@@ -945,19 +962,31 @@
       if (snapshot.status.running || snapshot.status.directory_refresh_status === 'running') {
         throw new Error('插件已有任务正在运行，请稍后刷新。');
       }
-      const id = newCommandId();
-      directoryRequest = { id, runtimeId, verifyUntil: 0, submitError: '' };
-      try {
-        await request('iq.refresh', { refresh_request_id: id, refresh_runtime_id: runtimeId }, 31000);
-      } catch (error) {
-        directoryRequest.submitError = error.message;
-      }
+      const previousId = snapshot.status.directory_refresh_request_id;
+      const { result } = await request('iq.refresh', {}, 31000);
       // Drain any status read that started before the command returned.
       await statusRequest;
-      directoryRequest.verifyUntil = Date.now() + 15000;
+      if (stopped) return;
+      const accepted = parseStatus(result?.status_json) || (await refreshStatus())?.status;
+      if (stopped) return;
+      if (accepted?.directory_refresh_accepted === false) {
+        throw new Error(accepted.directory_refresh_error || '宿主未受理账号目录刷新，请重试。');
+      }
+      if (accepted?.runtime_id && accepted.runtime_id !== runtimeId) {
+        throw new Error('插件运行实例已变化，请重新刷新。');
+      }
+      const id = accepted?.directory_refresh_request_id;
+      if (accepted?.runtime_id !== runtimeId || typeof id !== 'string' || !id || id === previousId) {
+        throw new Error(result?.message?.includes('智商检测：') ? result.message : '未能确认宿主账号刷新已启动，请重试。');
+      }
+      directoryRequest = { id, runtimeId, verifyUntil: Date.now() + 15000 };
     } catch (error) {
       directoryRequest = null;
-      if (!stopped) updateDirectory(null, error.message, 'error');
+      if (!stopped) {
+        directoryRefreshError = text(error.message);
+        directoryRefreshErrorReadAt = directoryReadAt;
+        updateDirectory(null);
+      }
     } finally {
       directorySubmitting = false;
       if (!stopped) {

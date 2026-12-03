@@ -1,6 +1,6 @@
 package guard
 
-import "time"
+import "strings"
 
 const (
 	accountAbnormal         = "abnormal"
@@ -27,6 +27,7 @@ type AccountRow struct {
 	StateLabel      string `json:"state_label"`
 	CheckState      string `json:"check_state"`
 	CheckStateLabel string `json:"check_state_label"`
+	CheckReason     string `json:"check_reason,omitempty"`
 	LastCheckedAt   string `json:"last_checked_at"`
 	LastResult      string `json:"last_result"`
 
@@ -69,6 +70,27 @@ type accountCheck struct {
 	at      string
 	result  string
 	state   string
+	reason  string
+}
+
+func skippedCheckReason(record Record) string {
+	const prefix = "已跳过模型检测："
+	action := strings.TrimSpace(record.Action)
+	if reason, found := strings.CutPrefix(action, prefix); found {
+		action = strings.TrimSpace(strings.TrimSuffix(reason, "，已跳过检测"))
+		if action != "" {
+			return action
+		}
+	}
+	if reason := strings.TrimSpace(record.Error); reason != "" {
+		return reason
+	}
+	switch action {
+	case "已跳过", "已跳过检测", "已跳过模型检测":
+		return ""
+	default:
+		return action
+	}
 }
 
 func latestAccountChecks(history []Record) map[int64]accountCheck {
@@ -96,6 +118,9 @@ func latestAccountChecks(history []Record) map[int64]accountCheck {
 		if record.RoundID == check.roundID && record.RoundResult == "fail" && !record.Skipped && record.Error == "" && !record.Passed {
 			check.state, check.result = accountDegraded, "fail"
 		}
+		if record.RoundID == check.roundID && record.RoundResult == "skipped" && check.state == accountCheckSkipped && check.reason == "" {
+			check.reason = skippedCheckReason(record)
+		}
 		latest[record.AccountID] = check
 	}
 	return latest
@@ -107,19 +132,14 @@ func (p *Plugin) accountRowsLocked() []AccountRow {
 	}
 	latest := latestAccountChecks(p.state.History)
 	rows := make([]AccountRow, len(p.accountRows))
-	now := time.Now()
 	for i, row := range p.accountRows {
 		if row.CanCheck {
-			row.CanCheck, row.SkipReason = p.modelReadinessLocked(row.ID, row.directorySignature, p.config.Model, now)
-			row.State = accountModelUnavailable
-			if row.CanCheck {
-				row.State = accountNormal
-			}
+			row.State = accountNormal
 		}
 		row.CheckState = accountUnchecked
 		if check, found := latest[row.ID]; found {
 			row.LastCheckedAt, row.LastResult = check.at, check.result
-			row.CheckState = check.state
+			row.CheckState, row.CheckReason = check.state, check.reason
 		}
 		row.StateLabel = accountStateLabel(row.State)
 		row.CheckStateLabel = accountStateLabel(row.CheckState)

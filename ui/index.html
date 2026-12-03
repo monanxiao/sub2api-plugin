@@ -75,7 +75,7 @@
       </fieldset>
       <div class="shared-actions">
         <button id="shared-save" type="button" class="primary" disabled>保存配置</button>
-        <button id="shared-test" type="button" disabled>校验已保存配置</button>
+        <button id="shared-test" type="button" disabled>校验配置并刷新账号</button>
         <button id="shared-reload" type="button" hidden>重新加载</button>
       </div>
       <p id="shared-message" role="status">正在读取插件配置…</p>
@@ -130,7 +130,7 @@
     <div class="workspace" id="workspace">
       <aside class="workspace-sidebar" aria-label="工作区导航">
         <div class="plugin-tabs" id="plugin-tabs" role="tablist" aria-label="智商检测功能" aria-orientation="vertical">
-          <button type="button" id="tab-detect" role="tab" aria-label="账号库" aria-selected="true" aria-controls="panel-detect" tabindex="0">账号库</button>
+          <button type="button" id="tab-detect" role="tab" aria-label="平台账号" aria-selected="true" aria-controls="panel-detect" tabindex="0">平台账号</button>
           <button type="button" id="tab-questions" role="tab" aria-label="题目与答案" aria-selected="false" aria-controls="panel-questions" tabindex="-1">题目与答案</button>
           <button type="button" id="tab-detection-settings" role="tab" aria-label="检测设置" aria-selected="false" aria-controls="panel-detection-settings" tabindex="-1">检测设置</button>
           <button type="button" id="tab-records" role="tab" aria-label="检测记录" aria-selected="false" aria-controls="panel-records" tabindex="-1">检测记录</button>
@@ -143,24 +143,25 @@
       <section class="card" id="panel-detect" role="tabpanel" aria-labelledby="tab-detect" tabindex="0">
         <div class="section-heading detect-toolbar">
           <div class="status-actions">
-            <button id="refresh-status" type="button" class="button" title="重新读取宿主账号并确认模型" disabled>刷新</button>
+            <button id="refresh-status" type="button" class="button" title="重新读取宿主账号列表" disabled>刷新</button>
             <button id="run-now-all" type="button" class="button primary" disabled>全部检测</button>
           </div>
         </div>
-        <p id="runtime-message" class="hint" role="status"></p>
-        <p id="directory-message" class="hint" role="status"></p>
         <p id="run-now-message" class="hint" role="status"></p>
         <div id="detect-table-area" class="table-area detect-table-area" role="region" aria-label="宿主目录账号" tabindex="0">
           <table class="detect-table" aria-label="宿主目录账号">
             <thead><tr>
               <th scope="col">账号</th>
               <th scope="col">账号状态</th>
+              <th scope="col">套餐</th>
+              <th scope="col">套餐到期</th>
+              <th scope="col">用量</th>
               <th scope="col">检测结果</th>
               <th scope="col">最近检测</th>
               <th scope="col">说明</th>
               <th scope="col">操作</th>
             </tr></thead>
-            <tbody id="detect-account-rows"><tr><td colspan="6" class="empty">正在读取账号列表…</td></tr></tbody>
+            <tbody id="detect-account-rows"><tr><td colspan="9" class="empty">正在读取账号列表…</td></tr></tbody>
           </table>
         </div>
         <nav class="account-pagination" aria-label="账号列表分页">
@@ -184,6 +185,7 @@
           <button id="add-question" type="button" class="button">添加题目</button>
         </section>
         <section class="card" id="panel-detection-settings" role="tabpanel" aria-labelledby="tab-detection-settings" tabindex="0" hidden>
+          <p id="runtime-message" class="hint" role="status"></p>
           <div class="detection-settings">
             <div class="settings-row status-options-row">
               <div class="field compact-field">
@@ -317,42 +319,26 @@
         <section>
           <h3>开始使用</h3>
           <ol>
-            <li>在宿主插件管理中启用「gpt工具包」及其 OpenAI OAuth 出站绑定。</li>
-            <li>进入顶部「配置」，填写宿主管理地址和管理密钥。插件与宿主在同一容器时，默认地址为 <code>http://127.0.0.1:8080</code>。使用调度处理时，管理密钥需具备相关账号分组的读取和调度权限。</li>
-            <li>在「题目与答案」或「检测设置」修改后，直接点击当前页底部固定显示的「保存」，看到「配置已保存。」后生效。「检测设置」将检测时间、判题规则和调度处理统一排列。顶部「配置」的「保存配置」也可保存；这些入口都会保存两项功能的当前设置和共用连接。</li>
+            <li>启用插件及其 OpenAI OAuth 出站绑定，在顶部「配置」保存宿主管理地址和密钥。</li>
+            <li>在「题目与答案」填写检测模型、问题和答案，点击「保存」。</li>
+            <li>在「平台账号」点击「刷新」，再点击单行「检测」或「全部检测」。</li>
+            <li>需要定时执行或自动处理调度时，在「检测设置」启用对应选项并保存。结果在「检测记录」查看。</li>
           </ol>
         </section>
         <section>
-          <h3>设置题目与答案</h3>
+          <h3>检测规则</h3>
           <ul>
-            <li>「检测模型」填写账号实际可用的模型 ID。「题目」填写便于识别的名称，「问题」填写要发给模型的内容；「添加题目」位于最后一道题下方。</li>
-            <li>在「判定规则」选择「完全一致」「包含标准答案」或「正则匹配」。前两种在「答案」单行输入框填写答案；选择正则匹配后，输入框显示「正则表达式」，完整匹配可使用 <code>^</code> 和 <code>$</code>。</li>
-            <li>匹配前会去掉回答首尾空白，「区分大小写」控制大小写匹配。支持 1–30 道题，切换判定规则会保留已输入的答案。</li>
+            <li>支持完全一致、包含标准答案和正则匹配；一轮通过条件与请求异常处理在「检测设置」中选择。</li>
+            <li>开启「调度处理」后，未通过的账号按设置停止调度；由插件停止的账号检测通过后可恢复。</li>
+            <li>停止定时检测后仍可手动检测。不可检测的账号会显示原因。</li>
+            <li>「已跳过」表示上次未完成检测，具体原因显示在结果下方。模型列表未包含检测模型、模型核验失败或出站身份不可用时均可能跳过；限流、到期等当前不可检测原因显示在「说明」。</li>
           </ul>
         </section>
         <section>
-          <h3>判题与调度</h3>
+          <h3>刷新与保存</h3>
           <ul>
-            <li>一轮会检测全部题目，再按「所有题目都答对」或「至少答对一道题」判定结果。超时或请求失败可选择只记录异常，或按该题答错处理。</li>
-            <li>「调度处理」选择「启用」时，可按一轮失败或连续多轮失败停止账号调度；整轮通过后会尝试恢复由插件停止的调度。选择「停止」时关闭自动调度处理。修改后点击底部「保存」生效。</li>
-            <li>单题超时和保留历史条数直接在此页设置，修改后点击底部「保存」生效。</li>
-          </ul>
-        </section>
-        <section>
-          <h3>立即检测与定时检测</h3>
-          <ul>
-            <li>在「账号库」点击账号行的「检测」，或点击左上方「全部检测」。全部检测处理整个目录中符合条件的账号，不受当前分页限制。</li>
-            <li>在「检测设置」选择检测间隔、每天固定时间或 Cron，并确认时区。「定时检测」单选框选中「启用」时开启定时检测，选中「停止」时关闭；修改后点击底部「保存」。</li>
-            <li>关闭定时检测后仍可立即检测。保存配置不会立即发题；定时检测有 60 秒启动缓冲，随后等待计划时间。已有检测任务时不会并发启动新任务。</li>
-          </ul>
-        </section>
-        <section>
-          <h3>查看账号与检测记录</h3>
-          <ul>
-            <li>「账号状态」表示当前能否检测，「检测结果」保留上次整轮结果。只有当前状态正常且检测模型已确认可用的账号才能检测；模型未确认、限流、过载等状态会显示原因并禁用按钮。</li>
-            <li>在「账号库」点击「刷新」，立即重新读取宿主账号并重新确认已保存的检测模型，无需等待后台刷新间隔。刷新期间暂停新的检测操作；读取失败会清除旧列表并提示原因。</li>
-            <li>刷新保留未保存的题目、模型和设置，不发检测题，也不改变调度或检测计划。「检测记录」可查看逐题结果和自动调度记录，清空记录前会要求确认。</li>
-            <li>顶部「关于」的当前版本来自正在运行的插件，更新提示与 GitHub 正式发布版本比较。本地构建版本较高时会明确显示，不表示需要降级。</li>
+            <li>「刷新」使用已保存的共用管理地址和密钥，从宿主管理账号接口分页读取 OpenAI OAuth 账号，同步新增、更新和移除，并显示平台已有的套餐、套餐到期和用量。刷新只读取目录。原有检测结果按账号 ID 保留，已移除账号的历史仍可在「检测记录」查看。模型核验和发题在检测时执行。</li>
+            <li>刷新和切换菜单保留未保存内容。各页「保存」会提交两项功能的当前设置。</li>
           </ul>
         </section>
       </section>
@@ -459,13 +445,12 @@
               hidden
             >
               <div class="account-list-toolbar">
-                <button id="warehouse-refresh" type="button" aria-controls="warehouse-rows" title="重新读取平台账号并查询最新套餐和用量" disabled>刷新</button>
+                <button id="warehouse-refresh" type="button" aria-controls="warehouse-rows" title="重新读取宿主平台账号列表" disabled>刷新</button>
                 <button id="open-import" class="primary" type="button" aria-haspopup="dialog" aria-controls="import-dialog">导入</button>
                 <button id="select-warehouse-all" type="button" aria-controls="warehouse-rows" disabled>全选</button>
                 <button id="copy-warehouse" type="button" aria-controls="warehouse-rows" disabled>批量复制</button>
                 <span id="warehouse-selection-count" class="hint" role="status">已选 0 个账号</span>
                 <span id="import-count" class="hint" role="status">已保存 0 个账号</span>
-                <span id="warehouse-refresh-message" class="hint" role="status"></span>
               </div>
               <p id="warehouse-copy-message" class="hint" role="status"></p>
               <p id="warehouse-action-message" class="hint" role="status"></p>
@@ -509,8 +494,7 @@
               tabindex="0"
             >
               <div class="account-list-toolbar">
-                <button id="platform-refresh" type="button" aria-controls="account-status-rows" title="重新读取平台账号并查询最新套餐和用量" disabled>刷新</button>
-                <span id="platform-refresh-message" class="hint" role="status"></span>
+                <button id="platform-refresh" type="button" aria-controls="account-status-rows" title="重新读取宿主平台账号列表" disabled>刷新</button>
               </div>
               <div
                 id="platform-table-area"
@@ -624,43 +608,37 @@
               <section>
                 <h3>开始使用</h3>
                 <ol>
-                  <li>在宿主插件管理中启用「gpt工具包」，再进入顶部「配置」，填写宿主管理地址和完整权限管理密钥。</li>
-                  <li>在「账号仓库」点击「导入」，在铺满插件区域的弹窗中输入登录资料，直接点击「确认导入」加入列表，再保存配置。格式有误时会提示出错行号，并保留输入内容。</li>
-                  <li>进入「巡检设置」选择「自动登录」，设置巡检间隔、重试冷却和超时，然后点击当前页底部的「保存」。选择「停止自动登录」并保存可停止自动登录。账号仓库导入后也可直接在本页底部保存，看到「配置已保存。」后生效。各页的「保存」与顶部「配置」的「保存配置」都会一并保存两项功能的当前设置和共用连接。</li>
+                  <li>在顶部「配置」保存宿主管理地址和完整权限管理密钥。</li>
+                  <li>在「账号仓库」点击「导入」，确认账号资料后点击「保存」。</li>
+                  <li>在「巡检设置」选择「自动登录」并保存，或点击账号行的「登录」。</li>
+                  <li>在「巡检记录」查看结果。选择「停止自动登录」并保存可停止自动登录。</li>
                 </ol>
               </section>
               <section>
                 <h3>账号仓库导入格式</h3>
-                <p>每行一个账号，按下面的顺序替换成实际资料：</p>
+                <p>每行一个账号：</p>
                 <pre>邮箱----密码----TOTP原始密钥
 邮箱----密码----TOTP原始密钥|IP:端口:代理用户名:代理密码</pre>
                 <ul>
-                  <li>TOTP 填写验证器的原始 Base32 密钥。省略代理或将竖线后的内容留空，使用宿主网络直连。Docker 部署时使用容器的网络出口。已有账号重新登录时按导入资料切换到直连。</li>
-                  <li>填写代理时，四段格式会自动识别 HTTP、HTTPS 或 SOCKS5，也可填写带协议的代理 URL。</li>
-                  <li>重复导入同一邮箱会更新登录资料。保存配置后生效。已填写代理但连接失败时，登录报错。</li>
-                  <li>账号仓库默认隐藏密码、2FA 原始密钥和完整代理地址。点击一行的「显示」查看，点击「隐藏」重新遮盖。</li>
-                  <li>点击一行的「复制」可复制该账号。勾选所需账号或点击「全选」，再点击「批量复制」。复制内容每个账号占一行，可按原格式批量导入。</li>
-                  <li>「关联状态」按账号邮箱与平台账号唯一匹配，显示「已关联」或「未关联」。尚未取得可靠账号状态时显示「未知」。</li>
-                  <li>先保存当前账号资料，再在对应行点击「登录」「查询套餐」或「查询用量」。套餐和用量读取本次上游查询结果；未返回的套餐到期时间显示「未知」，不会用旧资料或 Token 到期时间补齐。</li>
+                  <li>TOTP 填原始 Base32 密钥；代理可选，不填则直连，也支持带协议的代理 URL。</li>
+                  <li>重复导入同一邮箱会更新资料。敏感信息默认隐藏，可按行显示、复制或批量复制。</li>
+                  <li>已保存的仓库账号与平台账号按邮箱唯一匹配，两张列表均显示「已关联」。能匹配的新导入账号在保存前显示「待保存」，保存后立即更新。邮箱重复或冲突时保持未关联。</li>
                 </ul>
               </section>
               <section>
-                <h3>平台账号与自动恢复</h3>
+                <h3>刷新与查询</h3>
                 <ul>
-                  <li>「平台账号」展示宿主中的 OpenAI OAuth 账号、平台状态、登录资料是否齐全、套餐和用量。停止自动登录时仍可查看平台账号。</li>
-                  <li>在「平台账号」或「账号仓库」点击「刷新」，立即重新读取平台账号并查询最新套餐和用量。单个账号实时查询失败时显示「未知」并提示失败数量，其他账号仍显示本次成功结果。刷新保留未保存的设置。</li>
-                  <li>自动目录读取只更新宿主保存的记录，需要本次上游数据时点击「刷新」或对应的单号查询。查询失败不表示账号已封禁。</li>
-                  <li>插件按邮箱匹配账号仓库中的资料：新账号登录授权后创建到宿主，已有账号出现认证异常时重新登录并更新原账号凭据。</li>
-                  <li>首次启用会准备浏览器依赖，需要下载约 288 MiB，建议插件数据目录预留 2 GiB。请为初始化留出时间。</li>
+                  <li>「刷新」使用已保存的共用连接，从宿主管理账号接口分页读取 OpenAI OAuth 账号，同步账号和关联状态，保留未保存的修改。</li>
+                  <li>「刷新」「查询套餐」「查询用量」均为只读，显示平台已有的套餐、到期及 5 小时、7 天用量。刷新直接更新列表，不显示额外提示；读取失败原因显示在列表中。</li>
+                  <li>切换菜单保留未保存内容。</li>
                 </ul>
               </section>
               <section>
-                <h3>巡检设置与记录</h3>
+                <h3>登录与账号状态</h3>
                 <ul>
-                  <li>巡检间隔控制检查频率；同一账号重试冷却和最多尝试次数控制重试。接口超时与登录超时分别限制管理接口请求和登录过程。</li>
-                  <li>在「巡检记录」查看登录授权、凭据回写结果和失败原因。登录资料缺失时先补充账号仓库；登录额外要求邮箱验证码时，当前 TOTP 自动登录无法完成该步骤。</li>
-                  <li>切换菜单会保留未保存内容，不会自动保存或启动任务。停止自动登录不会关闭智商检测；停用整个插件会停止两项功能。</li>
-                  <li>顶部「关于」的当前版本来自正在运行的插件，更新提示与 GitHub 正式发布版本比较。本地构建版本较高时会明确显示，不表示需要降级。</li>
+                  <li>登录授权可创建平台账号或更新已有账号的 OAuth 授权。首次登录会下载约 288 MiB 浏览器依赖，建议预留 2 GiB 空间。</li>
+                  <li>「平台状态」来自宿主账号记录。登录识别到已知的明确提示或错误码时，「上游状态」分别显示「已封禁」「已停用」或「已暂停」。登录成功仅确认本次授权成功。</li>
+                  <li>目前没有独立的账号封禁检查功能。登录状态识别尚未使用真实 OpenAI 账号验证，不能保证覆盖所有页面提示；结果只记录在插件中，不写入宿主账号记录。</li>
                 </ul>
               </section>
             </section>

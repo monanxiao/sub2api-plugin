@@ -210,13 +210,19 @@ func run() error {
 		if err := json.Unmarshal([]byte(health.StatusJson), &directory); err != nil {
 			return err
 		}
-		if len(directory.Rows) == 2 {
+		fixtureRows := 0
+		for _, row := range directory.Rows {
+			if row.ID == 42 || row.ID == 43 {
+				fixtureRows++
+			}
+		}
+		if fixtureRows == 2 {
 			for _, row := range directory.Rows {
-				if row.CanCheck || row.Reason == "" {
-					return fmt.Errorf("unavailable account was not returned as a disabled row")
+				if row.ID == 42 && (row.CanCheck || row.Reason == "") {
+					return fmt.Errorf("rate-limited account was not returned as a disabled row")
 				}
-				if row.ID == 43 && row.State != "model_unavailable" {
-					return fmt.Errorf("unconfirmed model must not be marked normal")
+				if row.ID == 43 && (!row.CanCheck || row.State != "normal") {
+					return fmt.Errorf("normal account must allow detection with model verification deferred to execution")
 				}
 			}
 			break
@@ -244,12 +250,6 @@ func run() error {
 		return fmt.Errorf("server accepted a single check for a limited account")
 	}
 	command["manual_account_ids"] = []int64{43}
-	rejectedJSON, _ = json.Marshal(command)
-	rejected, err = p.ApplyConfig(ctx, &pluginv1.ApplyConfigRequest{ConfigJson: rejectedJSON})
-	if err != nil || rejected.GetApplied() {
-		return fmt.Errorf("server accepted a single check for an unconfirmed model")
-	}
-	command["manual_account_ids"] = []int64{}
 	commandJSON, _ := json.Marshal(command)
 	applied, err = p.ApplyConfig(ctx, &pluginv1.ApplyConfigRequest{ConfigJson: commandJSON})
 	if err != nil || !applied.GetApplied() {
